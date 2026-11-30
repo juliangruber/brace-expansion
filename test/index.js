@@ -1,5 +1,8 @@
 import t from 'tap'
-import defaultExpand, { expand } from 'brace-expansion'
+import defaultExpand, {
+  expand,
+  ExpansionLimitError,
+} from 'brace-expansion'
 import { createRequire } from 'node:module'
 import fs from 'fs'
 
@@ -987,3 +990,116 @@ t.test(
     )
   },
 )
+
+// https://github.com/juliangruber/brace-expansion/issues/160
+t.test('strict throws when a guard truncates the expansion', async t => {
+  // Default / non-strict behaviour is unchanged: truncate silently.
+  t.same(expand('x{1..5}', { max: 2 }), ['x1', 'x2'])
+  t.same(expand('x{1..5}', { maxLength: 4 }), ['x1', 'x2'])
+
+  // Complete expansions that fit the limits still succeed under strict.
+  t.same(expand('x{1..2}', { max: 2, strict: true }), ['x1', 'x2'])
+  t.same(expand('{a,b}', { maxDepth: 0, strict: true }), ['a', 'b'])
+  t.same(expand('{a},b}', { maxRewrites: 1000, strict: true }), [
+    'a}',
+    'b',
+  ])
+
+  // False positives: complete results must not throw under strict.
+  t.same(
+    expand('{a,}{b,}', { max: 3, strict: true }),
+    ['ab', 'a', 'b'],
+    'empty pairs past max do not make strict throw',
+  )
+  t.same(
+    expand('{a,,}{,}', { max: 2, strict: true }),
+    ['a', 'a'],
+    'empty alternatives that fill max exactly do not make strict throw',
+  )
+  t.same(
+    expand('{x,{y}}', { maxDepth: 0, strict: true }),
+    ['x', '{y}'],
+    'non-expanding nested braces past maxDepth do not make strict throw',
+  )
+  t.same(
+    expand('{x,{y}{1..3}}', { maxDepth: 0, strict: true }),
+    ['x', '{y}{1..3}'],
+    'sequence hidden behind a non-expanding group does not make strict throw',
+  )
+  t.same(
+    expand('{x,${a,b}}', { maxDepth: 0, strict: true }),
+    ['x', '${a,b}'],
+    '${...} past maxDepth does not make strict throw',
+  )
+  t.same(
+    expand('{a}${b,c}', { maxRewrites: 0, strict: true }),
+    ['{a}${b,c}'],
+    'dollar-protected comma set does not make maxRewrites strict throw',
+  )
+
+  t.throws(
+    () => expand('x{1..5}', { max: 2, strict: true }),
+    ExpansionLimitError,
+    'max truncates a sequence',
+  )
+  t.throws(
+    () => expand('x{1..5}', { maxLength: 4, strict: true }),
+    ExpansionLimitError,
+    'maxLength truncates a sequence',
+  )
+  t.throws(
+    () => expand('{{a,b}}', { maxDepth: 0, strict: true }),
+    ExpansionLimitError,
+    'maxDepth refuses further nesting',
+  )
+  // maxDepth already exceeded on entry forces wouldExpand to peek the
+  // `{a},b}` rewrite (covers the recursive wouldExpand branch).
+  t.throws(
+    () => expand('{a},b}', { maxDepth: -1, strict: true }),
+    ExpansionLimitError,
+    'maxDepth refuses a pattern that only expands via rewrite',
+  )
+  t.throws(
+    () => expand('{a},b}', { maxRewrites: 0, strict: true }),
+    ExpansionLimitError,
+    'maxRewrites refuses the {a},b} rewrite',
+  )
+  t.throws(
+    () =>
+      expand('{a,b}' + '{c,d}'.repeat(100), {
+        maxSteps: 50,
+        strict: true,
+      }),
+    ExpansionLimitError,
+    'maxSteps refuses further work',
+  )
+  // Comma-values loop strict throws (coverage for both ternary branches).
+  t.throws(
+    () => expand('{a,b,c}', { max: 2, strict: true }),
+    ExpansionLimitError,
+    'max truncates comma values',
+  )
+  t.throws(
+    () => expand('{aa,bb,cc}', { maxLength: 4, strict: true }),
+    ExpansionLimitError,
+    'maxLength truncates comma values',
+  )
+
+  try {
+    expand('x{1..5}', { max: 2, strict: true })
+    t.fail('expected ExpansionLimitError')
+  } catch (err) {
+    t.ok(err instanceof ExpansionLimitError)
+    t.equal(err.limit, 'max')
+    t.match(err.message, /max \(2\)/)
+  }
+
+  try {
+    expand('{a,b}' + '{c,d}'.repeat(100), { maxSteps: 50, strict: true })
+    t.fail('expected ExpansionLimitError')
+  } catch (err) {
+    t.ok(err instanceof ExpansionLimitError)
+    t.equal(err.limit, 'maxSteps')
+    t.match(err.message, /maxSteps \(50\)/)
+  }
+})
