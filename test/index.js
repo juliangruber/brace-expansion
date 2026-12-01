@@ -1012,11 +1012,6 @@ t.test('strict throws when a guard truncates the expansion', async t => {
     'empty pairs past max do not make strict throw',
   )
   t.same(
-    expand('{a,,}{,}', { max: 2, strict: true }),
-    ['a', 'a'],
-    'empty alternatives that fill max exactly do not make strict throw',
-  )
-  t.same(
     expand('{x,{y}}', { maxDepth: 0, strict: true }),
     ['x', '{y}'],
     'non-expanding nested braces past maxDepth do not make strict throw',
@@ -1036,11 +1031,83 @@ t.test('strict throws when a guard truncates the expansion', async t => {
     ['{a}${b,c}'],
     'dollar-protected comma set does not make maxRewrites strict throw',
   )
+  // Non-strict: emptying past max must still truncate the same way as main
+  // (not burn the step budget skipping empties and leave the input literal).
+  t.same(
+    expand('x{a' + ','.repeat(1000) + '}', { max: 1, maxSteps: 5000 }),
+    ['xa'],
+    'empties past max do not change non-strict truncation',
+  )
 
   t.throws(
     () => expand('x{1..5}', { max: 2, strict: true }),
     ExpansionLimitError,
     'max truncates a sequence',
+  )
+  // Dropping the empty-skip past max means these truncate under strict too.
+  t.throws(
+    () => expand('x{a,}', { max: 1, strict: true }),
+    ExpansionLimitError,
+    'max truncates when an empty alternative remains',
+  )
+  t.throws(
+    () => expand('{a,,}x', { max: 2, strict: true }),
+    ExpansionLimitError,
+    'max truncates trailing content after empty alternatives',
+  )
+  t.throws(
+    () => expand('{a},b}', { maxSteps: 20, strict: true }),
+    ExpansionLimitError,
+    'maxSteps throws when the rewrite check exhausts the budget',
+  )
+  try {
+    expand('{a},b}', { maxSteps: 20, strict: true })
+    t.fail('expected ExpansionLimitError for rewrite maxSteps')
+  } catch (err) {
+    t.ok(err instanceof ExpansionLimitError)
+    t.equal(err.limit, 'maxSteps')
+    t.match(err.message, /maxSteps \(20\)/)
+  }
+  // wouldExpand / rewrite checks charge maxSteps (coverage for those throws).
+  t.throws(
+    () =>
+      expand('${a}'.repeat(2000), {
+        maxDepth: -1,
+        maxSteps: 100,
+        strict: true,
+      }),
+    ExpansionLimitError,
+    'maxSteps bounds wouldExpand under maxDepth',
+  )
+  t.throws(
+    () =>
+      expand('{a}' + ','.repeat(10000) + 'b}', {
+        maxRewrites: 0,
+        maxSteps: 50,
+        strict: true,
+      }),
+    ExpansionLimitError,
+    'maxSteps throws when commaSetFollows exhausts the budget at maxRewrites',
+  )
+  t.throws(
+    () =>
+      expand('{a}' + '${x}'.repeat(2000) + '{b,c}', {
+        maxRewrites: 0,
+        maxSteps: 100,
+        strict: true,
+      }),
+    ExpansionLimitError,
+    'maxSteps bounds wouldExpand when peeking past maxRewrites',
+  )
+  t.throws(
+    () =>
+      expand('{a}${b,c}', {
+        maxRewrites: 0,
+        maxSteps: 30,
+        strict: true,
+      }),
+    ExpansionLimitError,
+    'maxSteps throws when wouldExpand overdraws after a dollar-protected peek',
   )
   t.throws(
     () => expand('x{1..5}', { maxLength: 4, strict: true }),

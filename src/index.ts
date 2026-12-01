@@ -475,12 +475,14 @@ function expandSequence(
  * comma body not preceded by `$`, or the `{a},b}` rewrite) — used so
  * `maxDepth` / `maxRewrites` strict mode only throws when the result would
  * be incomplete. Uses `commaSetFollows` (linear) rather than the quadratic
- * `/(?!,).*\}/` rewrite check. */
+ * `/(?!,).*\}/` rewrite check. Charged against the shared step budget and
+ * capped by the caller's remaining `maxRewrites`, so strict mode stays
+ * bounded by `maxSteps` / `maxRewrites`. */
 function wouldExpand(
   str: string,
-  rewritesLeft: number = EXPANSION_MAX_REWRITES,
+  budget: Budget,
+  rewritesLeft: number,
 ): boolean {
-  const budget: Budget = { remaining: Infinity }
   let s = str
   let masked = str
   for (;;) {
@@ -507,6 +509,7 @@ function wouldExpand(
       // cannot expand (e.g. `{a}${b,c}`), the limited result is complete.
       return wouldExpand(
         m.pre + '{' + m.body + escClose + m.post,
+        budget,
         rewritesLeft - 1,
       )
     }
@@ -537,8 +540,11 @@ function expand_(
   // `strict`, that silent truncation becomes an error only when there is still
   // a group that would actually expand — `{y}` / `{}` / `${...}` are fine.
   if (depth > maxDepth) {
-    if (strict && wouldExpand(str)) {
+    if (strict && wouldExpand(str, budget, maxRewrites)) {
       throw new ExpansionLimitError('maxDepth', maxDepth)
+    }
+    if (strict && budget.remaining < 0) {
+      throw new ExpansionLimitError('maxSteps', maxSteps)
     }
     return [str]
   }
@@ -633,26 +639,44 @@ function expand_(
     const isOptions = m.body.indexOf(',') >= 0
     if (!isSequence && !isOptions) {
       // {a},b}
-      if (rewrites < maxRewrites && commaSetFollows(m.post, budget)) {
-        rewrites++
-        str = m.pre + '{' + m.body + escClose + m.post
-        // Taking a `}` away never gives an unmatched `{` a partner, so what
-        // is masked stays unmatched. The `{` it closed can be left without
-        // one, and the next scan masks it.
-        masked =
-          masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
-        isTop = true
-        continue
-      }
-      // Only throw when further rewrites would actually expand — `{a}${b,c}`
-      // follows a comma set but stays literal either way.
-      if (
-        strict &&
-        rewrites >= maxRewrites &&
-        commaSetFollows(m.post, budget) &&
-        wouldExpand(m.pre + '{' + m.body + escClose + m.post)
-      ) {
-        throw new ExpansionLimitError('maxRewrites', maxRewrites)
+      if (rewrites < maxRewrites) {
+        const follows = commaSetFollows(m.post, budget)
+        // The rewrite check itself can exhaust `maxSteps`; under strict that
+        // is truncation, not a literal result.
+        if (strict && budget.remaining < 0) {
+          throw new ExpansionLimitError('maxSteps', maxSteps)
+        }
+        if (follows) {
+          rewrites++
+          str = m.pre + '{' + m.body + escClose + m.post
+          // Taking a `}` away never gives an unmatched `{` a partner, so what
+          // is masked stays unmatched. The `{` it closed can be left without
+          // one, and the next scan masks it.
+          masked =
+            masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
+          isTop = true
+          continue
+        }
+      } else if (strict) {
+        const follows = commaSetFollows(m.post, budget)
+        if (budget.remaining < 0) {
+          throw new ExpansionLimitError('maxSteps', maxSteps)
+        }
+        // Only throw when further rewrites would actually expand — `{a}${b,c}`
+        // follows a comma set but stays literal either way.
+        if (
+          follows &&
+          wouldExpand(
+            m.pre + '{' + m.body + escClose + m.post,
+            budget,
+            maxRewrites - rewrites,
+          )
+        ) {
+          throw new ExpansionLimitError('maxRewrites', maxRewrites)
+        }
+        if (budget.remaining < 0) {
+          throw new ExpansionLimitError('maxSteps', maxSteps)
+        }
       }
       // Nothing here expands, so the whole remaining string is literal.
       return literal()
@@ -768,10 +792,6 @@ function expand_(
             values.length >= max ||
             valuesLength + v.length > maxLength
           ) {
-            // Empties past `max` do not change kept results when a later
-            // `combine` drops them (e.g. `{a,,}{,}` with `max: 2`); skip
-            // without treating that as truncation.
-            if (!v && values.length >= max) continue
             if (strict) {
               throw new ExpansionLimitError(
                 values.length >= max ? 'max' : 'maxLength',
