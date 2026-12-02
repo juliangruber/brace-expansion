@@ -987,3 +987,64 @@ t.test(
     )
   },
 )
+
+// Bash leaves a group that is neither a comma set nor a sequence as it is
+// and keeps expanding the groups after it. A failed sequence, and a group
+// that runs past its first `}`, stay fully literal. `{{1..2}}` is unchanged.
+t.test(
+  'a group that cannot expand does not stop the groups after it',
+  async t => {
+    const cases = [
+      ['{a}{1..3}', ['{a}1', '{a}2', '{a}3']],
+      ['{a}-{1..2}', ['{a}-1', '{a}-2']],
+      ['x{a}{b..d}', ['x{a}b', 'x{a}c', 'x{a}d']],
+      ['{1.5..3}{1..2}', ['{1.5..3}1', '{1.5..3}2']],
+      ['x{}{1..-1}', ['x{}1', 'x{}0', 'x{}-1']],
+      ['{}{1..2}', ['{}1', '{}2']],
+      ['{a}{01..03}', ['{a}01', '{a}02', '{a}03']],
+      ['{a}{b}{1..2}', ['{a}{b}1', '{a}{b}2']],
+      ['{a}{1..2}{x,y}', ['{a}1x', '{a}1y', '{a}2x', '{a}2y']],
+      ['{a}{.{1..2}', ['{a}{.1', '{a}{.2']],
+      ['{a.b}{.{-1..1..2}', ['{a.b}{.-1', '{a.b}{.1']],
+    ]
+    for (const [pattern, expected] of cases) {
+      t.strictSame(expand(pattern), expected, pattern)
+    }
+    for (const pattern of [
+      '{{1..2}..3}',
+      '{a..{1..2}}',
+      '{..{1..2}}',
+      '{{1..2}x..x}',
+      'x{..{1..2}}y',
+      '{a}..{1..2}}',
+      '{a}{1..2}..b}',
+      '{{1..2}}',
+    ]) {
+      t.strictSame(expand(pattern), [pattern], pattern)
+    }
+    // `runsPast` is charged. Past the budget the whole word stays literal.
+    t.strictSame(expand('{a}{1..3}', { maxSteps: 30 }), ['{a}{1..3}'])
+  },
+)
+
+// The suffix check runs once, so a long chain of literal groups stays cheap.
+t.test('a long chain of literal groups stays fast', async t => {
+  const chain = '{a}'.repeat(64000)
+  const chainStart = performance.now()
+  t.strictSame(expand(chain), [chain], 'a literal chain is unchanged')
+  const chainElapsed = performance.now() - chainStart
+  t.ok(
+    chainElapsed < 1000,
+    `Expected literal chain (${chainElapsed}ms) to be less than 1000ms`,
+  )
+
+  const nested = '{'.repeat(800) + 'a,b' + '}'.repeat(800)
+  const nestedStart = performance.now()
+  const nestedExpanded = expand(nested)
+  const nestedElapsed = performance.now() - nestedStart
+  t.equal(nestedExpanded.length, 2, 'the nested set still expands')
+  t.ok(
+    nestedElapsed < 1000,
+    `Expected nested set (${nestedElapsed}ms) to be less than 1000ms`,
+  )
+})
