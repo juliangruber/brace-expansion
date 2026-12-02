@@ -191,6 +191,34 @@ function commaSetFollows(str: string, budget: Budget) {
   return false
 }
 
+// Bash closes a group at a later `}` when a top-level `,` or `..` comes
+// first (`{a}..{1..2}}`). Charged like a scan; overdrawn stays literal.
+function runsPast(str: string, budget: Budget) {
+  budget.remaining -= str.length
+  if (budget.remaining < 0) {
+    return true
+  }
+  let depth = 0
+  let separated = false
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i)
+    if (c === 0x7b) {
+      depth++
+    } else if (c === 0x7d) {
+      if (depth > 0) {
+        depth--
+      } else if (separated) {
+        return true
+      }
+    } else if (depth === 0) {
+      if (c === 0x2c || (c === 0x2e && str.charCodeAt(i + 1) === 0x2e)) {
+        separated = true
+      }
+    }
+  }
+  return false
+}
+
 /**
  * Basically just str.split(","), but handling cases
  * where we have nested braced sections, which should be
@@ -474,6 +502,10 @@ function expand_(
   let firstGroup = true
   // `str` with its unmatched `{` masked, once a scan has run into them
   let masked = str
+  // Suffix checks fail for every later tail once they have failed once.
+  let checked = false
+  // Literal text joined onto the next prefix, as in `{a}{1..3}`.
+  let pending = ''
 
   for (;;) {
     const m = balancedWithBudget(str, masked, budget)
@@ -481,14 +513,16 @@ function expand_(
     // No brace set left, or no step budget left to look for one: the rest of
     // the string is literal.
     if (!m) {
-      return combine(acc, str, [''], max, maxLength, dropEmpties, budget)
+      const tail = pending + str
+      return combine(acc, tail, [''], max, maxLength, dropEmpties, budget)
     }
     if (m.unmatched) {
       masked = maskUnmatchedOpens(masked, budget)
     }
 
     // no need to expand pre, since it is guaranteed to be free of brace-sets
-    const pre = m.pre
+    const pre = pending + m.pre
+    pending = ''
 
     // This set and the rest of the string, literal: for a set that cannot
     // expand, and for one the step budget runs out on. Once it is overdrawn,
@@ -506,7 +540,8 @@ function expand_(
         budget,
       )
 
-    if (/\$$/.test(pre)) {
+    // Test `m.pre`, not `pre`: `pre` carries every literal group so far.
+    if (/\$$/.test(m.pre)) {
       acc = combine(
         acc,
         pre + '{' + m.body + '}',
@@ -530,21 +565,31 @@ function expand_(
     const isSequence = isNumericSequence || isAlphaSequence
     const isOptions = m.body.indexOf(',') >= 0
     if (!isSequence && !isOptions) {
-      // {a},b}
-      if (rewrites < maxRewrites && commaSetFollows(m.post, budget)) {
-        rewrites++
-        budget.rewrote = true
-        str = m.pre + '{' + m.body + escClose + m.post
-        // Taking a `}` away never gives an unmatched `{` a partner, so what
-        // is masked stays unmatched. The `{` it closed can be left without
-        // one, and the next scan masks it.
-        masked =
-          masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
-        isTop = true
-        continue
+      // {a},b}, and a group bash would close later than this `}`.
+      if (!checked) {
+        if (rewrites < maxRewrites && commaSetFollows(m.post, budget)) {
+          rewrites++
+          budget.rewrote = true
+          str = m.pre + '{' + m.body + escClose + m.post
+          // Taking a `}` away never gives an unmatched `{` a partner, so what
+          // is masked stays unmatched. The `{` it closed can be left without
+          // one, and the next scan masks it.
+          masked =
+            masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
+          isTop = true
+          continue
+        }
+        if (runsPast(m.post, budget)) {
+          return literal()
+        }
+        checked = true
       }
-      // Nothing here expands, so the whole remaining string is literal.
-      return literal()
+      // Nothing in this group expands, but the groups after it still can.
+      firstGroup = false
+      pending = pre + '{' + m.body + '}'
+      str = m.post
+      masked = masked.slice(m.end + 1)
+      continue
     }
 
     if (firstGroup) {
