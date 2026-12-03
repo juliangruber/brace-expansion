@@ -370,6 +370,9 @@ function combine(
     }
     for (let v = 0; v < vs.length; v++) {
       const expansion = prefix + vs[v]
+      // Empties with an empty prefix are already removed via `nonEmpty` above;
+      // this guard is defensive if a caller passes empty values anyway.
+      /* c8 ignore next */
       if (dropEmpties && !expansion) continue
       if (out.length >= max) {
         if (strict) throw new ExpansionLimitError('max', max)
@@ -723,7 +726,10 @@ function expand_(
           strict,
         ).map(embrace)
         // The step budget ran out expanding the set's only part.
+        // Under strict the nested expand_ throws before returning with an
+        // overdrawn budget, so the strict branch here is unreachable.
         if (budget.remaining < 0) {
+          /* c8 ignore next */
           if (strict) throw new ExpansionLimitError('maxSteps', maxSteps)
           return literal()
         }

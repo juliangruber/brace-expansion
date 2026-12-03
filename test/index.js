@@ -1151,6 +1151,70 @@ t.test('strict throws when a guard truncates the expansion', async t => {
     ExpansionLimitError,
     'maxLength truncates comma values',
   )
+  // combine() max / maxLength — chained sets / short prefix so the values
+  // loop does not throw first.
+  t.same(
+    expand('{a,b}{c,d}', { max: 2 }),
+    ['ac', 'ad'],
+    'max truncates in combine without strict',
+  )
+  t.throws(
+    () => expand('{a,b}{c,d}', { max: 2, strict: true }),
+    ExpansionLimitError,
+    'max truncates in combine',
+  )
+  t.same(
+    expand('x{a,b,c}', { maxLength: 3 }),
+    ['xa'],
+    'maxLength truncates in combine without strict',
+  )
+  t.throws(
+    () => expand('x{a,b,c}', { maxLength: 3, strict: true }),
+    ExpansionLimitError,
+    'maxLength truncates in combine',
+  )
+  // Hit each maxSteps throw site (and its non-strict literal twin) by using
+  // the known step boundaries from the maxSteps option tests.
+  t.same(
+    expand('{1..10}', { maxSteps: 25 }),
+    ['{1..10}'],
+    'maxSteps truncates sequence generation without strict',
+  )
+  t.throws(
+    () => expand('{1..10}', { maxSteps: 25, strict: true }),
+    ExpansionLimitError,
+    'maxSteps truncates sequence generation',
+  )
+  t.same(
+    expand('{{a,b}}', { maxSteps: 50 }),
+    ['{{a,b}}'],
+    'maxSteps truncates parseCommaParts without strict',
+  )
+  t.throws(
+    () => expand('{{a,b}}', { maxSteps: 50, strict: true }),
+    ExpansionLimitError,
+    'maxSteps truncates parseCommaParts',
+  )
+  t.same(
+    expand('{{a,b}}', { maxSteps: 69 }),
+    ['{{a,b}}'],
+    'maxSteps truncates expanding a comma member without strict',
+  )
+  t.throws(
+    () => expand('{{a,b}}', { maxSteps: 69, strict: true }),
+    ExpansionLimitError,
+    'maxSteps truncates expanding a comma member',
+  )
+  t.same(
+    expand('{1..10}', { maxSteps: 35 }),
+    ['{1..10}'],
+    'maxSteps truncates after combine without strict',
+  )
+  t.throws(
+    () => expand('{1..10}', { maxSteps: 35, strict: true }),
+    ExpansionLimitError,
+    'maxSteps truncates after combine',
+  )
 
   try {
     expand('x{1..5}', { max: 2, strict: true })
