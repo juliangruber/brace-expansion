@@ -107,7 +107,9 @@ function pushAll(target: string[], items: string[]) {
 // The step budget for one `expand` call. It is a single counter shared by every
 // level of nesting and every brace group, rather than a per-level limit, so the
 // bound holds for the call as a whole - not `maxDepth * maxSteps`.
-type Budget = { remaining: number }
+// `rewrote` records whether the `{a},b}` rewrite in `expand_` put an
+// `escClose` sentinel into the string.
+type Budget = { remaining: number; rewrote: boolean }
 
 // `balanced`, run on `masked` (see `maskUnmatchedOpens`), sliced from `str`
 // and charged for the characters it walks: up to the group's `}`, or the
@@ -257,11 +259,6 @@ function bound(value: number | undefined, fallback: number) {
   return value === undefined || isNaN(value) ? fallback : value
 }
 
-// Whether the `{a},b}` rewrite in `expand_` put an `escClose` sentinel into
-// the string during the current `expand` call. `expand_` never calls `expand`,
-// so one call cannot reset it for another.
-let rewrote = false
-
 export function expand(str: string, options: BraceExpansionOptions = {}) {
   if (!str) {
     return []
@@ -284,7 +281,7 @@ export function expand(str: string, options: BraceExpansionOptions = {}) {
   }
 
   const escaped = escapeBraces(str)
-  rewrote = false
+  const budget: Budget = { remaining: maxSteps, rewrote: false }
   const out = expand_(
     escaped,
     max,
@@ -292,14 +289,14 @@ export function expand(str: string, options: BraceExpansionOptions = {}) {
     maxDepth,
     0,
     maxRewrites,
-    { remaining: maxSteps },
+    budget,
     true,
   )
   // A sentinel can only come from escaping or from the `{a},b}` rewrite (input
   // cannot hold one, since each has a random part), and every result is built
   // from the escaped string, braces, commas and sequence values, so with
   // neither there is nothing to unescape.
-  if (escaped === str && !rewrote) {
+  if (escaped === str && !budget.rewrote) {
     return out
   }
   return out.map(unescapeBraces)
@@ -536,7 +533,7 @@ function expand_(
       // {a},b}
       if (rewrites < maxRewrites && commaSetFollows(m.post, budget)) {
         rewrites++
-        rewrote = true
+        budget.rewrote = true
         str = m.pre + '{' + m.body + escClose + m.post
         // Taking a `}` away never gives an unmatched `{` a partner, so what
         // is masked stays unmatched. The `{` it closed can be left without
