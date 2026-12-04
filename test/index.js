@@ -93,6 +93,10 @@ t.test('nested', async t => {
   ])
 })
 
+t.test('unescapes a {a},b} rewrite in a set member', async t => {
+  t.strictSame(expand('x{y,{a}{b,c}}'), ['xy', 'x{a}b', 'x{a}c'])
+})
+
 t.test('order', async t => {
   t.strictSame(expand('a{d,c,b}e'), ['ade', 'ace', 'abe'])
 })
