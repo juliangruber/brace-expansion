@@ -257,6 +257,11 @@ function bound(value: number | undefined, fallback: number) {
   return value === undefined || isNaN(value) ? fallback : value
 }
 
+// Whether the `{a},b}` rewrite in `expand_` put an `escClose` sentinel into
+// the string during the current `expand` call. `expand_` never calls `expand`,
+// so one call cannot reset it for another.
+let rewrote = false
+
 export function expand(str: string, options: BraceExpansionOptions = {}) {
   if (!str) {
     return []
@@ -278,8 +283,10 @@ export function expand(str: string, options: BraceExpansionOptions = {}) {
     str = '\\{\\}' + str.slice(2)
   }
 
-  return expand_(
-    escapeBraces(str),
+  const escaped = escapeBraces(str)
+  rewrote = false
+  const out = expand_(
+    escaped,
     max,
     maxLength,
     maxDepth,
@@ -287,7 +294,15 @@ export function expand(str: string, options: BraceExpansionOptions = {}) {
     maxRewrites,
     { remaining: maxSteps },
     true,
-  ).map(unescapeBraces)
+  )
+  // A sentinel can only come from escaping or from the `{a},b}` rewrite (input
+  // cannot hold one, since each has a random part), and every result is built
+  // from the escaped string, braces, commas and sequence values, so with
+  // neither there is nothing to unescape.
+  if (escaped === str && !rewrote) {
+    return out
+  }
+  return out.map(unescapeBraces)
 }
 
 function embrace(str: string) {
@@ -521,6 +536,7 @@ function expand_(
       // {a},b}
       if (rewrites < maxRewrites && commaSetFollows(m.post, budget)) {
         rewrites++
+        rewrote = true
         str = m.pre + '{' + m.body + escClose + m.post
         // Taking a `}` away never gives an unmatched `{` a partner, so what
         // is masked stays unmatched. The `{` it closed can be left without
