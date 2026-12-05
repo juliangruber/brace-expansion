@@ -1031,6 +1031,16 @@ t.test('strict throws when a guard truncates the expansion', async t => {
     ['{a}${b,c}'],
     'dollar-protected comma set does not make maxRewrites strict throw',
   )
+  t.same(
+    expand('{a}${b,c}', { maxDepth: -1, maxRewrites: 0, strict: true }),
+    ['{a}${b,c}'],
+    'dollar-protected rewrite peek past maxDepth stays complete',
+  )
+  t.same(
+    expand('{x,{a}${b,c}}', { maxDepth: 0, maxRewrites: 0, strict: true }),
+    ['x', '{a}${b,c}'],
+    'nested dollar-protected group past maxDepth stays complete',
+  )
   // Non-strict: emptying past max must still truncate the same way as main
   // (not burn the step budget skipping empties and leave the input literal).
   t.same(
@@ -1233,4 +1243,93 @@ t.test('strict throws when a guard truncates the expansion', async t => {
     t.equal(err.limit, 'maxSteps')
     t.match(err.message, /maxSteps \(50\)/)
   }
+
+  t.same(
+    expand('{{a,b}x}', { maxSteps: 93 }),
+    ['{{a,b}x}'],
+    "maxSteps truncates expanding a set's only part without strict",
+  )
+  t.throws(
+    () => expand('{{a,b}x}', { maxSteps: 93, strict: true }),
+    ExpansionLimitError,
+    "maxSteps truncates expanding a set's only part",
+  )
+})
+
+// Strict mode silently truncated `{a},b}` rewrite chains that run two or more
+// rewrites past `maxRewrites`: the peek past the limit got no rewrites of its
+// own, stopped at the next non-expanding group and called the literal
+// complete.
+t.test('strict throws for rewrite chains past maxRewrites', async t => {
+  t.same(expand('{a}},b}'), ['a}}', 'b'])
+  t.same(expand('{a}},b}', { maxRewrites: 0 }), ['{a}},b}'])
+  t.throws(
+    () => expand('{a}},b}', { maxRewrites: 0, strict: true }),
+    { name: 'ExpansionLimitError', limit: 'maxRewrites' },
+    'two rewrites past the limit',
+  )
+
+  t.same(expand('{a}{b}{c}{x,y}'), ['{a}{b}{c}x', '{a}{b}{c}y'])
+  t.throws(
+    () => expand('{a}{b}{c}{x,y}', { maxRewrites: 1, strict: true }),
+    { name: 'ExpansionLimitError', limit: 'maxRewrites' },
+    'groups that only expand through rewrites',
+  )
+
+  const chain = '{a}' + '}'.repeat(1001) + ',z}'
+  t.equal(expand(chain, { maxRewrites: Infinity }).length, 2)
+  t.throws(
+    () => expand(chain, { strict: true }),
+    { name: 'ExpansionLimitError', limit: 'maxRewrites' },
+    'two rewrites past the default limit',
+  )
+})
+
+// `wouldExpand` called itself once per rewrite, so with `maxRewrites` and
+// `maxSteps` lifted, a long chain past `maxDepth` overflowed the stack and
+// threw a RangeError. `maxDepth: -1` sends the whole string to that check.
+t.test(
+  'strict does not overflow the stack on a long rewrite chain',
+  async t => {
+    const chain = '{a}' + '}'.repeat(10_000) + ',z}'
+    const lifted = {
+      maxRewrites: Infinity,
+      maxSteps: Infinity,
+      maxDepth: -1,
+    }
+    t.same(expand(chain, lifted), [chain])
+    t.throws(() => expand(chain, { ...lifted, strict: true }), {
+      name: 'ExpansionLimitError',
+      limit: 'maxDepth',
+    })
+  },
+)
+
+// The scan of a tail with no brace set left is charged after it has run, so a
+// budget that scan overdraws still gives the complete result. Strict threw
+// `maxSteps` for it anyway.
+t.test('strict does not throw maxSteps for a complete result', async t => {
+  const path = 'x'.repeat(10_000)
+  t.same(expand(path, { maxSteps: 10_000 }), [path])
+  t.same(
+    expand(path, { maxSteps: 10_000, strict: true }),
+    [path],
+    'brace-free input',
+  )
+
+  const tail = '{a,b}' + 'x'.repeat(1000)
+  t.same(expand(tail, { maxSteps: 500 }), expand(tail))
+  t.same(
+    expand(tail, { maxSteps: 500, strict: true }),
+    expand(tail),
+    'a brace-free tail after the last set',
+  )
+
+  // Still throws when the budget runs out before a set it never reached.
+  t.throws(
+    () =>
+      expand('x'.repeat(1000) + '{a,b}', { maxSteps: 500, strict: true }),
+    { name: 'ExpansionLimitError', limit: 'maxSteps' },
+    'a set past the budget',
+  )
 })

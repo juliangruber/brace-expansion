@@ -141,8 +141,15 @@ function balancedWithBudget(str: string, masked: string, budget: Budget) {
   }
   const r = range('{', '}', masked)
   const unmatched = r !== undefined && masked.indexOf('{') < r[0]
-  budget.remaining -= r && !unmatched ? r[1] + 1 : str.length
-  if (!r || budget.remaining < 0) {
+  // No brace pair left: charge the scan. An overdraft here still means a
+  // complete result — the remaining string is brace-free — so return `null`
+  // rather than `undefined` (which means the budget ran out before a set).
+  if (!r) {
+    budget.remaining -= str.length
+    return null
+  }
+  budget.remaining -= unmatched ? str.length : r[1] + 1
+  if (budget.remaining < 0) {
     return undefined
   }
   return {
@@ -370,10 +377,6 @@ function combine(
     }
     for (let v = 0; v < vs.length; v++) {
       const expansion = prefix + vs[v]
-      // Empties with an empty prefix are already removed via `nonEmpty` above;
-      // this guard is defensive if a caller passes empty values anyway.
-      /* c8 ignore next */
-      if (dropEmpties && !expansion) continue
       if (out.length >= max) {
         if (strict) throw new ExpansionLimitError('max', max)
         break outer
@@ -480,7 +483,8 @@ function expandSequence(
  * be incomplete. Uses `commaSetFollows` (linear) rather than the quadratic
  * `/(?!,).*\}/` rewrite check. Charged against the shared step budget and
  * capped by the caller's remaining `maxRewrites`, so strict mode stays
- * bounded by `maxSteps` / `maxRewrites`. */
+ * bounded by `maxSteps` / `maxRewrites`. Iterative so a long rewrite chain
+ * cannot overflow the stack when `maxRewrites` is lifted. */
 function wouldExpand(
   str: string,
   budget: Budget,
@@ -488,6 +492,7 @@ function wouldExpand(
 ): boolean {
   let s = str
   let masked = str
+  let left = rewritesLeft
   for (;;) {
     const m = balancedWithBudget(s, masked, budget)
     if (!m) return false
@@ -507,14 +512,16 @@ function wouldExpand(
     if (isNumericSequence || isAlphaSequence || m.body.indexOf(',') >= 0) {
       return true
     }
-    if (rewritesLeft > 0 && commaSetFollows(m.post, budget)) {
-      // Peek past the rewrite the same way expand_ would; if that still
-      // cannot expand (e.g. `{a}${b,c}`), the limited result is complete.
-      return wouldExpand(
-        m.pre + '{' + m.body + escClose + m.post,
-        budget,
-        rewritesLeft - 1,
-      )
+    if (commaSetFollows(m.post, budget)) {
+      // Peek past the rewrite the same way expand_ would, without recursing.
+      // When `left` is already 0 we still peek: `{a}},b}` needs another
+      // rewrite to expand (incomplete), while `{a}${b,c}` only hits a
+      // dollar-protected group (complete). Charged to `maxSteps` so a long
+      // chain cannot run forever.
+      if (left > 0) left--
+      s = m.pre + '{' + m.body + escClose + m.post
+      masked = masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
+      continue
     }
     // Same as expand_: a non-expanding group makes the rest literal, so a
     // later sequence hidden behind `{y}{1..3}` does not count.
@@ -575,10 +582,22 @@ function expand_(
   for (;;) {
     const m = balancedWithBudget(str, masked, budget)
 
-    // No brace set left, or no step budget left to look for one: the rest of
-    // the string is literal.
+    // `null`: no brace set left (complete, even if the brace-free scan
+    // overdrew the budget). `undefined`: the budget ran out before a set.
+    if (m === null) {
+      return combine(
+        acc,
+        str,
+        [''],
+        max,
+        maxLength,
+        dropEmpties,
+        budget,
+        strict,
+      )
+    }
     if (!m) {
-      if (strict && budget.remaining < 0) {
+      if (strict) {
         throw new ExpansionLimitError('maxSteps', maxSteps)
       }
       return combine(
@@ -726,10 +745,7 @@ function expand_(
           strict,
         ).map(embrace)
         // The step budget ran out expanding the set's only part.
-        // Under strict the nested expand_ throws before returning with an
-        // overdrawn budget, so the strict branch here is unreachable.
         if (budget.remaining < 0) {
-          /* c8 ignore next */
           if (strict) throw new ExpansionLimitError('maxSteps', maxSteps)
           return literal()
         }
