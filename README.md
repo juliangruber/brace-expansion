@@ -108,6 +108,24 @@ expand('{a,b}' + '{'.repeat(10_000) + 'c,d' + '}'.repeat(10_000))
 
 Pass `Infinity` to lift any of these bounds.
 
+Set `strict: true` to throw `ExpansionLimitError` instead of silently
+truncating when any of those guards prevents a complete expansion.
+The error's `limit` names which option stopped the work, and the
+message includes the configured value:
+
+```js
+import expand, { ExpansionLimitError } from 'brace-expansion'
+
+try {
+  expand('x{1..5}', { max: 2, strict: true })
+} catch (err) {
+  if (err instanceof ExpansionLimitError) {
+    // err.limit === 'max'
+    // err.message === 'brace expansion truncated by max (2)'
+  }
+}
+```
+
 Valid expansions are:
 
 ```js

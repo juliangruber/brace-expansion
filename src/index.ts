@@ -69,6 +69,27 @@ export const EXPANSION_MAX_STEPS = 20_000_000
 // else.
 const CALL_STEPS = 16
 
+export type ExpansionLimit =
+  | 'max'
+  | 'maxLength'
+  | 'maxDepth'
+  | 'maxRewrites'
+  | 'maxSteps'
+
+/**
+ * Thrown when `strict: true` and a resource guard prevents a complete
+ * expansion. Without `strict`, those guards still truncate silently.
+ */
+export class ExpansionLimitError extends Error {
+  readonly limit: ExpansionLimit
+
+  constructor(limit: ExpansionLimit, value: number) {
+    super(`brace expansion truncated by ${limit} (${value})`)
+    this.name = 'ExpansionLimitError'
+    this.limit = limit
+  }
+}
+
 function numeric(str: string) {
   return !isNaN(str as any) ? parseInt(str, 10) : str.charCodeAt(0)
 }
@@ -120,8 +141,15 @@ function balancedWithBudget(str: string, masked: string, budget: Budget) {
   }
   const r = range('{', '}', masked)
   const unmatched = r !== undefined && masked.indexOf('{') < r[0]
-  budget.remaining -= r && !unmatched ? r[1] + 1 : str.length
-  if (!r || budget.remaining < 0) {
+  // No brace pair left: charge the scan. An overdraft here still means a
+  // complete result — the remaining string is brace-free — so return `null`
+  // rather than `undefined` (which means the budget ran out before a set).
+  if (!r) {
+    budget.remaining -= str.length
+    return null
+  }
+  budget.remaining -= unmatched ? str.length : r[1] + 1
+  if (budget.remaining < 0) {
     return undefined
   }
   return {
@@ -246,6 +274,11 @@ export type BraceExpansionOptions = {
   maxDepth?: number
   maxRewrites?: number
   maxSteps?: number
+  /**
+   * When true, throw {@link ExpansionLimitError} instead of silently
+   * truncating when a resource guard prevents a complete expansion.
+   */
+  strict?: boolean
 }
 
 // An option that is left out, or that is NaN, gets its default. Every
@@ -267,6 +300,7 @@ export function expand(str: string, options: BraceExpansionOptions = {}) {
   const maxDepth = bound(options.maxDepth, EXPANSION_MAX_DEPTH)
   const maxRewrites = bound(options.maxRewrites, EXPANSION_MAX_REWRITES)
   const maxSteps = bound(options.maxSteps, EXPANSION_MAX_STEPS)
+  const strict = options.strict === true
 
   // I don't know why Bash 4.3 does this, but it does.
   // Anything starting with {} will have the first two bytes preserved
@@ -285,8 +319,10 @@ export function expand(str: string, options: BraceExpansionOptions = {}) {
     maxDepth,
     0,
     maxRewrites,
+    maxSteps,
     { remaining: maxSteps },
     true,
+    strict,
   ).map(unescapeBraces)
 }
 
@@ -320,6 +356,7 @@ function combine(
   maxLength: number,
   dropEmpties: boolean,
   budget: Budget,
+  strict: boolean,
 ): string[] {
   const out: string[] = []
   let length = 0
@@ -327,7 +364,9 @@ function combine(
   // `max`, so `max` bounds the number of *kept* results. Only an empty
   // `acc[a] + pre` can make one, so for those the empty values are skipped
   // without being visited. Visiting them one at a time let a set of empties
-  // cost `acc.length * values.length` while keeping nothing.
+  // cost `acc.length * values.length` while keeping nothing. Skip empties
+  // before the `max` check so a remaining empty pair does not make strict
+  // mode throw once `out` is full.
   let nonEmpty: string[] | undefined
   outer: for (let a = 0; a < acc.length; a++) {
     const prefix = (acc[a] as string) + pre
@@ -337,9 +376,15 @@ function combine(
       vs = nonEmpty
     }
     for (let v = 0; v < vs.length; v++) {
-      if (out.length >= max) break outer
       const expansion = prefix + vs[v]
-      if (length + expansion.length > maxLength) break outer
+      if (out.length >= max) {
+        if (strict) throw new ExpansionLimitError('max', max)
+        break outer
+      }
+      if (length + expansion.length > maxLength) {
+        if (strict) throw new ExpansionLimitError('maxLength', maxLength)
+        break outer
+      }
       out.push(expansion)
       length += expansion.length
     }
@@ -356,6 +401,7 @@ function expandSequence(
   max: number,
   maxLength: number,
   budget: Budget,
+  strict: boolean,
 ): string[] | undefined {
   const n = body.split(/\.\./)
   const N: string[] = []
@@ -388,7 +434,8 @@ function expandSequence(
   const cost = pad ? width : 1
 
   let length = 0
-  for (let i = x; test(i, y) && N.length < max; i += incr) {
+  let i = x
+  for (; test(i, y) && N.length < max; i += incr) {
     // Each value is a step. `max` and `maxLength` bound one sequence, but a
     // chain of them still generated up to `max` values each, however few
     // combining could keep.
@@ -416,11 +463,70 @@ function expandSequence(
         }
       }
     }
-    if (length + c.length > maxLength) break
+    if (length + c.length > maxLength) {
+      if (strict) throw new ExpansionLimitError('maxLength', maxLength)
+      break
+    }
     N.push(c)
     length += c.length
   }
+  // Stopped early because of `max` while more of the sequence remains.
+  if (strict && test(i, y)) {
+    throw new ExpansionLimitError('max', max)
+  }
   return N
+}
+
+/** Whether `str` still contains a brace group that would expand (sequence,
+ * comma body not preceded by `$`, or the `{a},b}` rewrite) — used so
+ * `maxDepth` / `maxRewrites` strict mode only throws when the result would
+ * be incomplete. Uses `commaSetFollows` (linear) rather than the quadratic
+ * `/(?!,).*\}/` rewrite check. Charged against the shared step budget and
+ * capped by the caller's remaining `maxRewrites`, so strict mode stays
+ * bounded by `maxSteps` / `maxRewrites`. Iterative so a long rewrite chain
+ * cannot overflow the stack when `maxRewrites` is lifted. */
+function wouldExpand(
+  str: string,
+  budget: Budget,
+  rewritesLeft: number,
+): boolean {
+  let s = str
+  let masked = str
+  let left = rewritesLeft
+  for (;;) {
+    const m = balancedWithBudget(s, masked, budget)
+    if (!m) return false
+    if (m.unmatched) {
+      masked = maskUnmatchedOpens(masked, budget)
+      continue
+    }
+    if (/\$$/.test(m.pre)) {
+      s = m.post
+      masked = masked.slice(m.end + 1)
+      continue
+    }
+    const isNumericSequence = /^-?\d+\.\.-?\d+(?:\.\.-?\d+)?$/.test(m.body)
+    const isAlphaSequence = /^[a-zA-Z]\.\.[a-zA-Z](?:\.\.-?\d+)?$/.test(
+      m.body,
+    )
+    if (isNumericSequence || isAlphaSequence || m.body.indexOf(',') >= 0) {
+      return true
+    }
+    if (commaSetFollows(m.post, budget)) {
+      // Peek past the rewrite the same way expand_ would, without recursing.
+      // When `left` is already 0 we still peek: `{a}},b}` needs another
+      // rewrite to expand (incomplete), while `{a}${b,c}` only hits a
+      // dollar-protected group (complete). Charged to `maxSteps` so a long
+      // chain cannot run forever.
+      if (left > 0) left--
+      s = m.pre + '{' + m.body + escClose + m.post
+      masked = masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
+      continue
+    }
+    // Same as expand_: a non-expanding group makes the rest literal, so a
+    // later sequence hidden behind `{y}{1..3}` does not count.
+    return false
+  }
 }
 
 function expand_(
@@ -430,16 +536,26 @@ function expand_(
   maxDepth: number,
   depth: number,
   maxRewrites: number,
+  maxSteps: number,
   budget: Budget,
   isTop: boolean,
+  strict: boolean,
 ): string[] {
   // An overdraft here makes the first scan refuse, so `str` stays literal.
   budget.remaining -= CALL_STEPS
 
   // Too deeply nested to keep following: treat the rest as literal, the same
   // way a group that cannot expand is already handled. Truncating rather than
-  // throwing keeps `expand` total, matching `max` and `maxLength`.
+  // throwing keeps `expand` total, matching `max` and `maxLength`. With
+  // `strict`, that silent truncation becomes an error only when there is still
+  // a group that would actually expand — `{y}` / `{}` / `${...}` are fine.
   if (depth > maxDepth) {
+    if (strict && wouldExpand(str, budget, maxRewrites)) {
+      throw new ExpansionLimitError('maxDepth', maxDepth)
+    }
+    if (strict && budget.remaining < 0) {
+      throw new ExpansionLimitError('maxSteps', maxSteps)
+    }
     return [str]
   }
 
@@ -466,10 +582,34 @@ function expand_(
   for (;;) {
     const m = balancedWithBudget(str, masked, budget)
 
-    // No brace set left, or no step budget left to look for one: the rest of
-    // the string is literal.
+    // `null`: no brace set left (complete, even if the brace-free scan
+    // overdrew the budget). `undefined`: the budget ran out before a set.
+    if (m === null) {
+      return combine(
+        acc,
+        str,
+        [''],
+        max,
+        maxLength,
+        dropEmpties,
+        budget,
+        strict,
+      )
+    }
     if (!m) {
-      return combine(acc, str, [''], max, maxLength, dropEmpties, budget)
+      if (strict) {
+        throw new ExpansionLimitError('maxSteps', maxSteps)
+      }
+      return combine(
+        acc,
+        str,
+        [''],
+        max,
+        maxLength,
+        dropEmpties,
+        budget,
+        strict,
+      )
     }
     if (m.unmatched) {
       masked = maskUnmatchedOpens(masked, budget)
@@ -492,6 +632,7 @@ function expand_(
         maxLength,
         dropEmpties,
         budget,
+        strict,
       )
 
     if (/\$$/.test(pre)) {
@@ -503,6 +644,7 @@ function expand_(
         maxLength,
         dropEmpties && !m.post.length,
         budget,
+        strict,
       )
       firstGroup = false
       if (!m.post.length) break
@@ -519,16 +661,44 @@ function expand_(
     const isOptions = m.body.indexOf(',') >= 0
     if (!isSequence && !isOptions) {
       // {a},b}
-      if (rewrites < maxRewrites && commaSetFollows(m.post, budget)) {
-        rewrites++
-        str = m.pre + '{' + m.body + escClose + m.post
-        // Taking a `}` away never gives an unmatched `{` a partner, so what
-        // is masked stays unmatched. The `{` it closed can be left without
-        // one, and the next scan masks it.
-        masked =
-          masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
-        isTop = true
-        continue
+      if (rewrites < maxRewrites) {
+        const follows = commaSetFollows(m.post, budget)
+        // The rewrite check itself can exhaust `maxSteps`; under strict that
+        // is truncation, not a literal result.
+        if (strict && budget.remaining < 0) {
+          throw new ExpansionLimitError('maxSteps', maxSteps)
+        }
+        if (follows) {
+          rewrites++
+          str = m.pre + '{' + m.body + escClose + m.post
+          // Taking a `}` away never gives an unmatched `{` a partner, so what
+          // is masked stays unmatched. The `{` it closed can be left without
+          // one, and the next scan masks it.
+          masked =
+            masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
+          isTop = true
+          continue
+        }
+      } else if (strict) {
+        const follows = commaSetFollows(m.post, budget)
+        if (budget.remaining < 0) {
+          throw new ExpansionLimitError('maxSteps', maxSteps)
+        }
+        // Only throw when further rewrites would actually expand — `{a}${b,c}`
+        // follows a comma set but stays literal either way.
+        if (
+          follows &&
+          wouldExpand(
+            m.pre + '{' + m.body + escClose + m.post,
+            budget,
+            maxRewrites - rewrites,
+          )
+        ) {
+          throw new ExpansionLimitError('maxRewrites', maxRewrites)
+        }
+        if (budget.remaining < 0) {
+          throw new ExpansionLimitError('maxSteps', maxSteps)
+        }
       }
       // Nothing here expands, so the whole remaining string is literal.
       return literal()
@@ -547,14 +717,17 @@ function expand_(
         max,
         maxLength,
         budget,
+        strict,
       )
       if (!values) {
+        if (strict) throw new ExpansionLimitError('maxSteps', maxSteps)
         return literal()
       }
     } else {
       let n = parseCommaParts(m.body, budget)
       // The step budget ran out partway through the set.
       if (!n) {
+        if (strict) throw new ExpansionLimitError('maxSteps', maxSteps)
         return literal()
       }
       if (n.length === 1 && n[0] !== undefined) {
@@ -566,11 +739,14 @@ function expand_(
           maxDepth,
           depth + 1,
           maxRewrites,
+          maxSteps,
           budget,
           false,
+          strict,
         ).map(embrace)
         // The step budget ran out expanding the set's only part.
         if (budget.remaining < 0) {
+          if (strict) throw new ExpansionLimitError('maxSteps', maxSteps)
           return literal()
         }
         //XXX is this necessary? Can't seem to hit it in tests.
@@ -584,8 +760,10 @@ function expand_(
             maxLength,
             dropEmpties && !m.post.length,
             budget,
+            strict,
           )
           if (budget.remaining < 0) {
+            if (strict) throw new ExpansionLimitError('maxSteps', maxSteps)
             return literal()
           }
           acc = next
@@ -619,11 +797,14 @@ function expand_(
           maxDepth,
           depth + 1,
           maxRewrites,
+          maxSteps,
           budget,
           false,
+          strict,
         )
         // The step budget ran out expanding a member.
         if (budget.remaining < 0) {
+          if (strict) throw new ExpansionLimitError('maxSteps', maxSteps)
           return literal()
         }
         for (let k = 0; k < expanded.length; k++) {
@@ -633,6 +814,12 @@ function expand_(
             values.length >= max ||
             valuesLength + v.length > maxLength
           ) {
+            if (strict) {
+              throw new ExpansionLimitError(
+                values.length >= max ? 'max' : 'maxLength',
+                values.length >= max ? max : maxLength,
+              )
+            }
             break outer
           }
           values.push(v)
@@ -649,9 +836,11 @@ function expand_(
       maxLength,
       dropEmpties && !m.post.length,
       budget,
+      strict,
     )
     // The step budget ran out combining the set's values in.
     if (budget.remaining < 0) {
+      if (strict) throw new ExpansionLimitError('maxSteps', maxSteps)
       return literal()
     }
     acc = next
