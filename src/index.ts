@@ -5,11 +5,13 @@ const escOpen = '\0OPEN' + Math.random().toFixed(16) + '\0'
 const escClose = '\0CLOSE' + Math.random().toFixed(16) + '\0'
 const escComma = '\0COMMA' + Math.random().toFixed(16) + '\0'
 const escPeriod = '\0PERIOD' + Math.random().toFixed(16) + '\0'
+const escRewrittenClose = '\0RCLOS' + Math.random().toFixed(16) + '\0'
 const escSlashPattern = new RegExp(escSlash, 'g')
 const escOpenPattern = new RegExp(escOpen, 'g')
 const escClosePattern = new RegExp(escClose, 'g')
 const escCommaPattern = new RegExp(escComma, 'g')
 const escPeriodPattern = new RegExp(escPeriod, 'g')
+const escRewrittenClosePattern = new RegExp(escRewrittenClose, 'g')
 const slashPattern = /\\\\/g
 const openPattern = /\\{/g
 const closePattern = /\\}/g
@@ -93,6 +95,7 @@ function unescapeBraces(str: string) {
     .replace(escSlashPattern, '\\')
     .replace(escOpenPattern, '{')
     .replace(escClosePattern, '}')
+    .replace(escRewrittenClosePattern, '}')
     .replace(escCommaPattern, ',')
     .replace(escPeriodPattern, '.')
 }
@@ -108,7 +111,7 @@ function pushAll(target: string[], items: string[]) {
 // level of nesting and every brace group, rather than a per-level limit, so the
 // bound holds for the call as a whole - not `maxDepth * maxSteps`.
 // `rewrote` records whether the `{a},b}` rewrite in `expand_` put an
-// `escClose` sentinel into the string.
+// `escRewrittenClose` sentinel into the string.
 type Budget = { remaining: number; rewrote: boolean }
 
 // `balanced`, run on `masked` (see `maskUnmatchedOpens`), sliced from `str`
@@ -189,6 +192,69 @@ function commaSetFollows(str: string, budget: Budget) {
     }
   }
   return false
+}
+
+// Whether `body` contains a top-level `..` not directly before `}` (including
+// a `}` escaped by the `{a},b}` rewrite). In bash's `brace_gobbler`, such a
+// group already closes at its own `}` instead of scanning on for `,` or a
+// later `}`.
+function hasTopLevelSeq(body: string) {
+  if (body.indexOf('..') === -1) {
+    return false
+  }
+  let depth = 0
+  for (let i = 0; i < body.length; i++) {
+    const c = body.charCodeAt(i)
+    if (c === 0x7b) {
+      depth++
+    } else if (c === 0x7d) {
+      depth--
+    } else if (
+      depth === 0 &&
+      c === 0x2e &&
+      body.charCodeAt(i + 1) === 0x2e &&
+      i + 2 < body.length &&
+      !body.startsWith(escRewrittenClose, i + 2)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+// Bash closes a group at a later `}` when a top-level `,` or `..` (not
+// directly before `}`) comes first (`{a}..{1..2}}`). Returns the index of that
+// `}`, or -1 if none is found. Charged for the prefix scanned; overdrawing
+// leaves `budget.remaining` negative so the caller keeps the rest literal.
+function runsPast(str: string, budget: Budget) {
+  const limit = Math.min(str.length, budget.remaining + 1)
+  let depth = 0
+  let separated = false
+  for (let i = 0; i < limit; i++) {
+    const c = str.charCodeAt(i)
+    if (c === 0x7b) {
+      depth++
+    } else if (c === 0x7d) {
+      if (depth > 0) {
+        depth--
+      } else if (separated) {
+        budget.remaining -= i + 1
+        return i
+      }
+    } else if (depth === 0) {
+      if (
+        c === 0x2c ||
+        (c === 0x2e &&
+          str.charCodeAt(i + 1) === 0x2e &&
+          str.charCodeAt(i + 2) !== 0x7d &&
+          !str.startsWith(escRewrittenClose, i + 2))
+      ) {
+        separated = true
+      }
+    }
+  }
+  budget.remaining -= str.length
+  return -1
 }
 
 /**
@@ -474,6 +540,11 @@ function expand_(
   let firstGroup = true
   // `str` with its unmatched `{` masked, once a scan has run into them
   let masked = str
+  // Each suffix check stays false for every later tail once it fails once.
+  let noCommaSet = false
+  let noRunsPast = false
+  // Literal text joined onto the next prefix, as in `{a}{1..3}`.
+  let pending = ''
 
   for (;;) {
     const m = balancedWithBudget(str, masked, budget)
@@ -481,14 +552,15 @@ function expand_(
     // No brace set left, or no step budget left to look for one: the rest of
     // the string is literal.
     if (!m) {
-      return combine(acc, str, [''], max, maxLength, dropEmpties, budget)
+      const tail = pending + str
+      return combine(acc, tail, [''], max, maxLength, dropEmpties, budget)
     }
     if (m.unmatched) {
       masked = maskUnmatchedOpens(masked, budget)
     }
 
     // no need to expand pre, since it is guaranteed to be free of brace-sets
-    const pre = m.pre
+    const pre = pending + m.pre
 
     // This set and the rest of the string, literal: for a set that cannot
     // expand, and for one the step budget runs out on. Once it is overdrawn,
@@ -506,7 +578,9 @@ function expand_(
         budget,
       )
 
-    if (/\$$/.test(pre)) {
+    // Test `m.pre`, not `pre`: `pre` carries every literal group so far.
+    if (/\$$/.test(m.pre)) {
+      pending = ''
       acc = combine(
         acc,
         pre + '{' + m.body + '}',
@@ -530,22 +604,54 @@ function expand_(
     const isSequence = isNumericSequence || isAlphaSequence
     const isOptions = m.body.indexOf(',') >= 0
     if (!isSequence && !isOptions) {
-      // {a},b}
-      if (rewrites < maxRewrites && commaSetFollows(m.post, budget)) {
-        rewrites++
-        budget.rewrote = true
-        str = m.pre + '{' + m.body + escClose + m.post
-        // Taking a `}` away never gives an unmatched `{` a partner, so what
-        // is masked stays unmatched. The `{` it closed can be left without
-        // one, and the next scan masks it.
-        masked =
-          masked.slice(0, m.end) + escClose + masked.slice(m.end + 1)
-        isTop = true
-        continue
+      // {a},b}, and a group bash would close later than this `}`. A body that
+      // already has a top-level `..` (not directly before `}`) closes at its
+      // own `}` in bash, so it skips both checks.
+      if (m.post.length && !hasTopLevelSeq(m.body)) {
+        if (!noCommaSet && rewrites < maxRewrites) {
+          if (commaSetFollows(m.post, budget)) {
+            rewrites++
+            budget.rewrote = true
+            str = m.pre + '{' + m.body + escRewrittenClose + m.post
+            // Taking a `}` away never gives an unmatched `{` a partner, so what
+            // is masked stays unmatched. The `{` it closed can be left without
+            // one, and the next scan masks it.
+            masked =
+              masked.slice(0, m.end) +
+              escRewrittenClose +
+              masked.slice(m.end + 1)
+            isTop = true
+            continue
+          }
+          if (budget.remaining < 0) {
+            return literal()
+          }
+          noCommaSet = true
+        }
+        if (!noRunsPast) {
+          const past = runsPast(m.post, budget)
+          if (budget.remaining < 0) {
+            return literal()
+          }
+          if (past >= 0) {
+            firstGroup = false
+            pending = pre + '{' + m.body + '}' + m.post.slice(0, past + 1)
+            str = m.post.slice(past + 1)
+            masked = masked.slice(m.end + 1 + past + 1)
+            continue
+          }
+          noRunsPast = true
+        }
       }
-      // Nothing here expands, so the whole remaining string is literal.
-      return literal()
+      // Nothing in this group expands, but the groups after it still can.
+      firstGroup = false
+      pending = pre + '{' + m.body + '}'
+      str = m.post
+      masked = masked.slice(m.end + 1)
+      continue
     }
+
+    pending = ''
 
     if (firstGroup) {
       dropEmpties = isTop && !isSequence

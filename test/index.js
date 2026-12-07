@@ -991,3 +991,51 @@ t.test(
     )
   },
 )
+
+// Suffix checks on literal groups are charged against the step budget.
+t.test('literal group suffix checks respect maxSteps', async t => {
+  // Overdrawing in `commaSetFollows` leaves the word literal.
+  t.strictSame(expand('{a}{1..3}', { maxSteps: 24 }), ['{a}{1..3}'])
+  // Overdrawing in `runsPast` (scan to end) leaves the word literal.
+  t.strictSame(expand('{a}{1..3}', { maxSteps: 30 }), ['{a}{1..3}'])
+  // Overdrawing in `runsPast` (matching a later `}`) leaves the word literal.
+  t.strictSame(expand('{a}..x}{1..2}', { maxSteps: 32 }), [
+    '{a}..x}{1..2}',
+  ])
+})
+
+// Suffix checks fail at most once, and `runsPast` charges only the prefix it
+// consumes, so long chains of literal groups stay linear.
+t.test('a long chain of literal groups stays fast', async t => {
+  const chain = '{a}'.repeat(64000)
+  const chainStart = performance.now()
+  t.strictSame(expand(chain), [chain], 'a literal chain is unchanged')
+  const chainElapsed = performance.now() - chainStart
+  t.ok(
+    chainElapsed < 1000,
+    `Expected literal chain (${chainElapsed}ms) to be less than 1000ms`,
+  )
+
+  const pastChain = '{a}..x}'.repeat(16000) + '{1..2}'
+  const pastStart = performance.now()
+  t.strictSame(
+    expand(pastChain),
+    ['{a}..x}'.repeat(16000) + '1', '{a}..x}'.repeat(16000) + '2'],
+    'a chain of runs-past groups still expands what follows',
+  )
+  const pastElapsed = performance.now() - pastStart
+  t.ok(
+    pastElapsed < 1000,
+    `Expected runs-past chain (${pastElapsed}ms) to be less than 1000ms`,
+  )
+
+  const nested = '{'.repeat(800) + 'a,b' + '}'.repeat(800)
+  const nestedStart = performance.now()
+  const nestedExpanded = expand(nested)
+  const nestedElapsed = performance.now() - nestedStart
+  t.equal(nestedExpanded.length, 2, 'the nested set still expands')
+  t.ok(
+    nestedElapsed < 1000,
+    `Expected nested set (${nestedElapsed}ms) to be less than 1000ms`,
+  )
+})
