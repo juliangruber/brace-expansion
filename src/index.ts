@@ -643,6 +643,52 @@ function expand_(
           noRunsPast = true
         }
       }
+      // The group is not a set or a sequence, but bash still expands the groups
+      // nested in it and keeps its braces: {a{1..2}} ==> {a1} {a2}. A body
+      // with a top-level `..` stays literal, as {{1..2}..3} does in bash. With
+      // no `,` and no `..` in the body, nothing nested in it can expand.
+      if (
+        m.body.indexOf('..') >= 0 &&
+        m.body.indexOf('{') >= 0 &&
+        !hasTopLevelSeq(m.body)
+      ) {
+        const inner = expand_(
+          m.body,
+          max,
+          maxLength,
+          maxDepth,
+          depth + 1,
+          maxRewrites,
+          budget,
+          false,
+        )
+        // The step budget ran out expanding the body.
+        if (budget.remaining < 0) {
+          return literal()
+        }
+        if (inner.length !== 1 || inner[0] !== m.body) {
+          pending = ''
+          firstGroup = false
+          const next = combine(
+            acc,
+            pre,
+            inner.map(embrace),
+            max,
+            maxLength,
+            dropEmpties && !m.post.length,
+            budget,
+          )
+          // The step budget ran out combining the body's results in.
+          if (budget.remaining < 0) {
+            return literal()
+          }
+          acc = next
+          if (!m.post.length) break
+          str = m.post
+          masked = masked.slice(m.end + 1)
+          continue
+        }
+      }
       // Nothing in this group expands, but the groups after it still can.
       firstGroup = false
       pending = pre + '{' + m.body + '}'

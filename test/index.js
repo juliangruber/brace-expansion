@@ -176,6 +176,32 @@ t.test('a failed sequence can run past the first }', async t => {
   }
 })
 
+// Nested expansion of a group that is not a set or a sequence is covered
+// in test/cases.txt. These checks are only about depth, time, and the
+// step budget.
+t.test(
+  'a group that cannot expand still expands its nested groups',
+  async t => {
+    const deep = '{'.repeat(1000) + '1..2' + '}'.repeat(1000)
+    t.strictSame(expand(deep), [
+      '{'.repeat(999) + '1' + '}'.repeat(999),
+      '{'.repeat(999) + '2' + '}'.repeat(999),
+    ])
+    for (const str of [
+      '{'.repeat(4096) + '1..2' + '}'.repeat(4096),
+      '{{1..2}}'.repeat(8192),
+    ]) {
+      const startTime = performance.now()
+      expand(str)
+      const elapsed = performance.now() - startTime
+      t.ok(
+        elapsed < 2000,
+        `expected time (${elapsed}ms) to be less than 2000ms`,
+      )
+    }
+  },
+)
+
 t.test('numeric sequences', async t => {
   t.strictSame(expand('a{1..2}b{2..3}c'), [
     'a1b2c',
@@ -1002,6 +1028,10 @@ t.test('literal group suffix checks respect maxSteps', async t => {
   t.strictSame(expand('{a}..x}{1..2}', { maxSteps: 32 }), [
     '{a}..x}{1..2}',
   ])
+  // Overdrawing while expanding a literal group's body, or combining its
+  // results in, leaves the word literal.
+  t.strictSame(expand('{{1..3}}', { maxSteps: 24 }), ['{{1..3}}'])
+  t.strictSame(expand('{{1..3}}', { maxSteps: 52 }), ['{{1..3}}'])
 })
 
 // Suffix checks fail at most once, and `runsPast` charges only the prefix it
