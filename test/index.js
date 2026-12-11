@@ -177,7 +177,7 @@ t.test('a failed sequence can run past the first }', async t => {
 })
 
 // Nested expansion of a group that is not a set or a sequence is covered
-// in test/cases.txt. These checks are only about depth, time, and the
+// in test/cases.txt. These checks cover depth, time, stack safety, and the
 // step budget.
 t.test(
   'a group that cannot expand still expands its nested groups',
@@ -187,6 +187,50 @@ t.test(
       '{'.repeat(999) + '1' + '}'.repeat(999),
       '{'.repeat(999) + '2' + '}'.repeat(999),
     ])
+
+    // Deep nests that hold no expandable nested sequence stay single-pass
+    // and do not consume the step budget needed for later groups or overflow
+    // the stack when maxDepth is lifted.
+    for (const prefix of [
+      '{'.repeat(1000) + 'x'.repeat(20000) + '..' + '}'.repeat(1000),
+      '{'.repeat(10500) + 'a..' + '}'.repeat(10500),
+      '{'.repeat(1000) + 'x'.repeat(20000) + '${1..2}' + '}'.repeat(1000),
+      '{'.repeat(1000) +
+        'x'.repeat(20000) +
+        '{{1..2}..3}' +
+        '}'.repeat(1000),
+    ]) {
+      const startTime = performance.now()
+      t.strictSame(expand(prefix + '{1..2}'), [prefix + '1', prefix + '2'])
+      const elapsed = performance.now() - startTime
+      t.ok(
+        elapsed < 2000,
+        `expected time (${elapsed}ms) to be less than 2000ms`,
+      )
+    }
+
+    const noSeq = '{'.repeat(3500) + 'a..' + '}'.repeat(3500)
+    t.doesNotThrow(() => {
+      t.strictSame(expand(noSeq, { maxDepth: Infinity }), [noSeq])
+    })
+
+    // Literal groups with `${...}`, failed nested sequences, or rewritten
+    // closes match bash and do not trigger unnecessary expansion.
+    t.strictSame(expand('{${1..2}}'), ['{${1..2}}'])
+    t.strictSame(expand('{${1..2}{3..4}}'), ['{${1..2}3}', '{${1..2}4}'])
+    t.strictSame(expand('{{{1..2}..3}}'), ['{{{1..2}..3}}'])
+    t.strictSame(expand('{{{1..2}..3}{4..5}}'), [
+      '{{{1..2}..3}4}',
+      '{{{1..2}..3}5}',
+    ])
+    t.strictSame(expand('{{{1..2}..}}'), ['{{1..}}', '{{2..}}'])
+    t.strictSame(expand('{{{{1..2}..}{b,c}}}}'), [
+      '{{{1..}b}}}',
+      '{{{1..}c}}}',
+      '{{{2..}b}}}',
+      '{{{2..}c}}}',
+    ])
+
     for (const str of [
       '{'.repeat(4096) + '1..2' + '}'.repeat(4096),
       '{{1..2}}'.repeat(8192),
@@ -396,6 +440,8 @@ t.test('maxDepth option bounds nesting depth', async t => {
   t.strictSame(expand('{{a,b}}', { maxDepth: 0 }), ['{{a,b}}'])
   t.strictSame(expand('{{{a,b}}}', { maxDepth: 1 }), ['{{{a,b}}}'])
   t.strictSame(expand('x{{a,b}}y', { maxDepth: 0 }), ['x{{a,b}}y'])
+  t.strictSame(expand('{a{1..2}}', { maxDepth: 0 }), ['{a{1..2}}'])
+  t.strictSame(expand('{a{1..2}}', { maxDepth: 1 }), ['{a1}', '{a2}'])
 
   // Partially: the levels within the bound still expand.
   t.strictSame(expand('{a,{b,c}}', { maxDepth: 0 }), ['a', '{b,c}'])
@@ -1028,10 +1074,12 @@ t.test('literal group suffix checks respect maxSteps', async t => {
   t.strictSame(expand('{a}..x}{1..2}', { maxSteps: 32 }), [
     '{a}..x}{1..2}',
   ])
-  // Overdrawing while expanding a literal group's body, or combining its
-  // results in, leaves the word literal.
-  t.strictSame(expand('{{1..3}}', { maxSteps: 24 }), ['{{1..3}}'])
-  t.strictSame(expand('{{1..3}}', { maxSteps: 52 }), ['{{1..3}}'])
+  // Overdrawing while scanning a literal group's body, expanding it, or
+  // combining its results in, leaves the word literal.
+  t.strictSame(expand('{{1..3}}', { maxSteps: 29 }), ['{{1..3}}'])
+  t.strictSame(expand('{{1..3}}', { maxSteps: 45 }), ['{{1..3}}'])
+  t.strictSame(expand('{{1..3}}', { maxSteps: 60 }), ['{{1..3}}'])
+  t.strictSame(expand('{{1..3}}', { maxSteps: 61 }), ['{1}', '{2}', '{3}'])
 })
 
 // Suffix checks fail at most once, and `runsPast` charges only the prefix it
