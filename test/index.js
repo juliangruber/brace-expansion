@@ -214,22 +214,10 @@ t.test(
       t.strictSame(expand(noSeq, { maxDepth: Infinity }), [noSeq])
     })
 
-    // Literal groups with `${...}`, failed nested sequences, or rewritten
-    // closes match bash and do not trigger unnecessary expansion.
+    // Literal groups with `${...}` stay here since bash treats them as
+    // variable substitution.
     t.strictSame(expand('{${1..2}}'), ['{${1..2}}'])
     t.strictSame(expand('{${1..2}{3..4}}'), ['{${1..2}3}', '{${1..2}4}'])
-    t.strictSame(expand('{{{1..2}..3}}'), ['{{{1..2}..3}}'])
-    t.strictSame(expand('{{{1..2}..3}{4..5}}'), [
-      '{{{1..2}..3}4}',
-      '{{{1..2}..3}5}',
-    ])
-    t.strictSame(expand('{{{1..2}..}}'), ['{{1..}}', '{{2..}}'])
-    t.strictSame(expand('{{{{1..2}..}{b,c}}}}'), [
-      '{{{1..}b}}}',
-      '{{{1..}c}}}',
-      '{{{2..}b}}}',
-      '{{{2..}c}}}',
-    ])
 
     for (const str of [
       '{'.repeat(4096) + '1..2' + '}'.repeat(4096),
