@@ -197,96 +197,101 @@ function commaSetFollows(str: string, budget: Budget) {
 const numericSequencePattern = /^-?\d+\.\.-?\d+(?:\.\.-?\d+)?$/
 const alphaSequencePattern = /^[a-zA-Z]\.\.[a-zA-Z](?:\.\.-?\d+)?$/
 
-const BODY_NONE = 0
-const BODY_TOP_LEVEL_SEQ = 1
-const BODY_NESTED_SEQ = 2
+type BodyKind = 'none' | 'topLevelSeq' | 'nestedSeq'
 
-const FRAME_DOLLAR = 1
-const FRAME_HAS_CHILD = 2
-const FRAME_HAS_SEQ_DOTS = 4
-const FRAME_HAS_VALID = 8
+type Frame = {
+  start: number
+  dollar: boolean
+  hasChild: boolean
+  hasSeqDots: boolean
+  hasValid: boolean
+}
 
 // Inspect the body of a group that is neither a sequence nor a comma set
 // (so `body` has balanced braces and no `,`), charged against `budget`:
-// - `BODY_TOP_LEVEL_SEQ`: `body` has a top-level `..` not directly before `}`
+// - `'topLevelSeq'`: `body` has a top-level `..` not directly before `}`
 //   (including a `}` escaped by the `{a},b}` rewrite). In bash's
 //   `brace_gobbler`, such a group closes at its own `}` and stays literal
 //   along with anything nested in it.
-// - `BODY_NESTED_SEQ`: no top-level `..`, and `body` holds a nested valid
+// - `'nestedSeq'`: no top-level `..`, and `body` holds a nested valid
 //   sequence reachable within `maxInnerDepth` (not preceded by `$` and not
 //   inside an enclosing group whose own body has a top-level `..`).
-// - `BODY_NONE`: neither, so the group cannot expand anything inside it.
+// - `'none'`: neither, so the group cannot expand anything inside it.
 function scanLiteralBody(
   body: string,
   maxInnerDepth: number,
   budget: Budget,
-) {
+): BodyKind {
   if (body.indexOf('..') === -1) {
-    return BODY_NONE
+    return 'none'
   }
   budget.remaining -= body.length
   if (budget.remaining < 0) {
-    return BODY_NONE
+    // Budget exhausted; caller checks `budget.remaining < 0` before using this.
+    return 'none'
   }
-  const starts: number[] = []
-  const flags: number[] = []
+  const frames: Frame[] = []
   let hasNested = false
   for (let i = 0; i < body.length; i++) {
     const c = body.charCodeAt(i)
     if (c === 0x7b) {
-      if (flags.length > 0) {
-        flags[flags.length - 1] =
-          (flags[flags.length - 1] as number) | FRAME_HAS_CHILD
+      const top = frames[frames.length - 1]
+      if (top) {
+        top.hasChild = true
       }
-      starts.push(i)
-      flags.push(
-        i > 0 && body.charCodeAt(i - 1) === 0x24 ? FRAME_DOLLAR : 0,
-      )
+      frames.push({
+        start: i,
+        dollar: i > 0 && body.charCodeAt(i - 1) === 0x24,
+        hasChild: false,
+        hasSeqDots: false,
+        hasValid: false,
+      })
     } else if (c === 0x7d) {
-      const start = starts.pop() as number
-      const frame = flags.pop() as number
-      const frameDepth = starts.length + 1
+      const frame = frames.pop()
+      // `body` has balanced braces, so `frames` is non-empty here.
+      /* c8 ignore start */
+      if (!frame) {
+        continue
+      }
+      /* c8 ignore stop */
+      const frameDepth = frames.length + 1
       let expands = false
-      if (!(frame & FRAME_DOLLAR)) {
-        if (frame & FRAME_HAS_CHILD) {
-          expands =
-            !(frame & FRAME_HAS_SEQ_DOTS) && !!(frame & FRAME_HAS_VALID)
-        } else if (
-          frame & FRAME_HAS_SEQ_DOTS &&
-          frameDepth <= maxInnerDepth
-        ) {
-          const inner = body.slice(start + 1, i)
+      if (!frame.dollar) {
+        if (frame.hasChild) {
+          expands = !frame.hasSeqDots && frame.hasValid
+        } else if (frame.hasSeqDots && frameDepth <= maxInnerDepth) {
+          const inner = body.slice(frame.start + 1, i)
           expands =
             numericSequencePattern.test(inner) ||
             alphaSequencePattern.test(inner)
         }
       }
       if (expands) {
-        if (flags.length > 0) {
-          flags[flags.length - 1] =
-            (flags[flags.length - 1] as number) | FRAME_HAS_VALID
+        const parent = frames[frames.length - 1]
+        if (parent) {
+          parent.hasValid = true
         } else {
           hasNested = true
         }
       }
     } else if (c === 0x2e && body.charCodeAt(i + 1) === 0x2e) {
-      if (flags.length === 0) {
+      const top = frames[frames.length - 1]
+      if (!top) {
         if (
           i + 2 < body.length &&
           !body.startsWith(escRewrittenClose, i + 2)
         ) {
-          return BODY_TOP_LEVEL_SEQ
+          return 'topLevelSeq'
         }
       } else if (
         body.charCodeAt(i + 2) !== 0x7d &&
         !body.startsWith(escRewrittenClose, i + 2)
       ) {
-        flags[flags.length - 1] =
-          (flags[flags.length - 1] as number) | FRAME_HAS_SEQ_DOTS
+        top.hasSeqDots = true
       }
     }
   }
-  return hasNested ? BODY_NESTED_SEQ : BODY_NONE
+  return hasNested ? 'nestedSeq' : 'none'
 }
 
 // Bash closes a group at a later `}` when a top-level `,` or `..` (not
@@ -676,7 +681,7 @@ function expand_(
       // {a},b}, and a group bash would close later than this `}`. A body that
       // already has a top-level `..` (not directly before `}`) closes at its
       // own `}` in bash, so it skips both checks.
-      if (m.post.length && bodyInfo !== BODY_TOP_LEVEL_SEQ) {
+      if (m.post.length && bodyInfo !== 'topLevelSeq') {
         if (!noCommaSet && rewrites < maxRewrites) {
           if (commaSetFollows(m.post, budget)) {
             rewrites++
@@ -718,7 +723,7 @@ function expand_(
       // bash. Only recurse when `scanLiteralBody` found an expandable nested
       // sequence, so deep nests with no valid sequence aren't rescanned at
       // every level.
-      if (bodyInfo === BODY_NESTED_SEQ) {
+      if (bodyInfo === 'nestedSeq') {
         const inner = expand_(
           m.body,
           max,
