@@ -194,32 +194,104 @@ function commaSetFollows(str: string, budget: Budget) {
   return false
 }
 
-// Whether `body` contains a top-level `..` not directly before `}` (including
-// a `}` escaped by the `{a},b}` rewrite). In bash's `brace_gobbler`, such a
-// group already closes at its own `}` instead of scanning on for `,` or a
-// later `}`.
-function hasTopLevelSeq(body: string) {
+const numericSequencePattern = /^-?\d+\.\.-?\d+(?:\.\.-?\d+)?$/
+const alphaSequencePattern = /^[a-zA-Z]\.\.[a-zA-Z](?:\.\.-?\d+)?$/
+
+type BodyKind = 'none' | 'topLevelSeq' | 'nestedSeq'
+
+type Frame = {
+  start: number
+  dollar: boolean
+  hasChild: boolean
+  hasSeqDots: boolean
+  hasValid: boolean
+}
+
+// Inspect the body of a group that is neither a sequence nor a comma set
+// (so `body` has balanced braces and no `,`), charged against `budget`:
+// - `'topLevelSeq'`: `body` has a top-level `..` not directly before `}`
+//   (including a `}` escaped by the `{a},b}` rewrite). In bash's
+//   `brace_gobbler`, such a group closes at its own `}` and stays literal
+//   along with anything nested in it.
+// - `'nestedSeq'`: no top-level `..`, and `body` holds a nested valid
+//   sequence reachable within `maxInnerDepth` (not preceded by `$` and not
+//   inside an enclosing group whose own body has a top-level `..`).
+// - `'none'`: neither, so the group cannot expand anything inside it.
+function scanLiteralBody(
+  body: string,
+  maxInnerDepth: number,
+  budget: Budget,
+): BodyKind {
   if (body.indexOf('..') === -1) {
-    return false
+    return 'none'
   }
-  let depth = 0
+  budget.remaining -= body.length
+  if (budget.remaining < 0) {
+    // Budget exhausted; caller checks `budget.remaining < 0` before using this.
+    return 'none'
+  }
+  const frames: Frame[] = []
+  let hasNested = false
   for (let i = 0; i < body.length; i++) {
     const c = body.charCodeAt(i)
     if (c === 0x7b) {
-      depth++
+      const top = frames[frames.length - 1]
+      if (top) {
+        top.hasChild = true
+      }
+      frames.push({
+        start: i,
+        dollar: i > 0 && body.charCodeAt(i - 1) === 0x24,
+        hasChild: false,
+        hasSeqDots: false,
+        hasValid: false,
+      })
     } else if (c === 0x7d) {
-      depth--
-    } else if (
-      depth === 0 &&
-      c === 0x2e &&
-      body.charCodeAt(i + 1) === 0x2e &&
-      i + 2 < body.length &&
-      !body.startsWith(escRewrittenClose, i + 2)
-    ) {
-      return true
+      const frame = frames.pop()
+      // `body` has balanced braces, so `frames` is non-empty here.
+      /* c8 ignore start */
+      if (!frame) {
+        continue
+      }
+      /* c8 ignore stop */
+      const frameDepth = frames.length + 1
+      let expands = false
+      if (!frame.dollar) {
+        if (frame.hasChild) {
+          expands = !frame.hasSeqDots && frame.hasValid
+        } else if (frame.hasSeqDots && frameDepth <= maxInnerDepth) {
+          const inner = body.slice(frame.start + 1, i)
+          expands =
+            numericSequencePattern.test(inner) ||
+            alphaSequencePattern.test(inner)
+        }
+      }
+      if (expands) {
+        const parent = frames[frames.length - 1]
+        if (parent) {
+          parent.hasValid = true
+        } else {
+          hasNested = true
+        }
+      }
+    } else if (c === 0x2e && body.charCodeAt(i + 1) === 0x2e) {
+      const top = frames[frames.length - 1]
+      if (!top) {
+        if (
+          i + 2 < body.length &&
+          !body.startsWith(escRewrittenClose, i + 2)
+        ) {
+          return 'topLevelSeq'
+        }
+      } else if (
+        body.charCodeAt(i + 2) !== 0x7d &&
+        !body.startsWith(escRewrittenClose, i + 2)
+      ) {
+        top.hasSeqDots = true
+      }
     }
   }
-  return false
+  return hasNested ? 'nestedSeq' : 'none'
 }
 
 // Bash closes a group at a later `}` when a top-level `,` or `..` (not
@@ -597,17 +669,19 @@ function expand_(
       continue
     }
 
-    const isNumericSequence = /^-?\d+\.\.-?\d+(?:\.\.-?\d+)?$/.test(m.body)
-    const isAlphaSequence = /^[a-zA-Z]\.\.[a-zA-Z](?:\.\.-?\d+)?$/.test(
-      m.body,
-    )
+    const isNumericSequence = numericSequencePattern.test(m.body)
+    const isAlphaSequence = alphaSequencePattern.test(m.body)
     const isSequence = isNumericSequence || isAlphaSequence
     const isOptions = m.body.indexOf(',') >= 0
     if (!isSequence && !isOptions) {
+      const bodyInfo = scanLiteralBody(m.body, maxDepth - depth, budget)
+      if (budget.remaining < 0) {
+        return literal()
+      }
       // {a},b}, and a group bash would close later than this `}`. A body that
       // already has a top-level `..` (not directly before `}`) closes at its
       // own `}` in bash, so it skips both checks.
-      if (m.post.length && !hasTopLevelSeq(m.body)) {
+      if (m.post.length && bodyInfo !== 'topLevelSeq') {
         if (!noCommaSet && rewrites < maxRewrites) {
           if (commaSetFollows(m.post, budget)) {
             rewrites++
@@ -642,6 +716,48 @@ function expand_(
           }
           noRunsPast = true
         }
+      }
+      // The group is not a set or a sequence, but bash still expands valid
+      // sequences nested in it and keeps its braces: {a{1..2}} ==> {a1} {a2}.
+      // A body with a top-level `..` stays literal, as {{1..2}..3} does in
+      // bash. Only recurse when `scanLiteralBody` found an expandable nested
+      // sequence, so deep nests with no valid sequence aren't rescanned at
+      // every level.
+      if (bodyInfo === 'nestedSeq') {
+        const inner = expand_(
+          m.body,
+          max,
+          maxLength,
+          maxDepth,
+          depth + 1,
+          maxRewrites,
+          budget,
+          false,
+        )
+        // The step budget ran out expanding the body.
+        if (budget.remaining < 0) {
+          return literal()
+        }
+        pending = ''
+        firstGroup = false
+        const next = combine(
+          acc,
+          pre,
+          inner.map(embrace),
+          max,
+          maxLength,
+          dropEmpties && !m.post.length,
+          budget,
+        )
+        // The step budget ran out combining the body's results in.
+        if (budget.remaining < 0) {
+          return literal()
+        }
+        acc = next
+        if (!m.post.length) break
+        str = m.post
+        masked = masked.slice(m.end + 1)
+        continue
       }
       // Nothing in this group expands, but the groups after it still can.
       firstGroup = false
