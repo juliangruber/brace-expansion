@@ -1105,3 +1105,21 @@ t.test('a long chain of literal groups stays fast', async t => {
     `Expected nested set (${nestedElapsed}ms) to be less than 1000ms`,
   )
 })
+
+t.test('a partial sentinel does not merge with the next one', async t => {
+  // Load a fresh copy with known sentinels. Input holding the escaped `\\`
+  // sentinel without its last character, then `\{`, used to unescape as `\`
+  // followed by the rest of the `{` sentinel.
+  const random = Math.random
+  Math.random = () => 0.5
+  let fresh
+  try {
+    fresh = await import(
+      import.meta.resolve('brace-expansion') + '?sentinel'
+    )
+  } finally {
+    Math.random = random
+  }
+  const partial = '\0SLASH' + (0.5).toFixed(16)
+  t.strictSame(fresh.expand(partial + '\\{'), [partial + '{'])
+})

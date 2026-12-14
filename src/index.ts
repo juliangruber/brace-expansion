@@ -1,11 +1,16 @@
 import { range } from 'balanced-match'
 
-const escSlash = '\0SLASH' + Math.random().toFixed(16) + '\0'
-const escOpen = '\0OPEN' + Math.random().toFixed(16) + '\0'
-const escClose = '\0CLOSE' + Math.random().toFixed(16) + '\0'
-const escComma = '\0COMMA' + Math.random().toFixed(16) + '\0'
-const escPeriod = '\0PERIOD' + Math.random().toFixed(16) + '\0'
-const escRewrittenClose = '\0RCLOS' + Math.random().toFixed(16) + '\0'
+// Each sentinel starts with `\0` and ends with `\x01`. If both ends were the
+// same character, input holding a sentinel without its last character could
+// borrow the first character of the real sentinel after it, so unescaping
+// would replace the wrong span and leak that sentinel's text into the output.
+// With distinct ends, a match can't cross into a real sentinel.
+const escSlash = '\0SLASH' + Math.random().toFixed(16) + '\x01'
+const escOpen = '\0OPEN' + Math.random().toFixed(16) + '\x01'
+const escClose = '\0CLOSE' + Math.random().toFixed(16) + '\x01'
+const escComma = '\0COMMA' + Math.random().toFixed(16) + '\x01'
+const escPeriod = '\0PERIOD' + Math.random().toFixed(16) + '\x01'
+const escRewrittenClose = '\0RCLOS' + Math.random().toFixed(16) + '\x01'
 const escSlashPattern = new RegExp(escSlash, 'g')
 const escOpenPattern = new RegExp(escOpen, 'g')
 const escClosePattern = new RegExp(escClose, 'g')
