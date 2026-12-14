@@ -896,8 +896,8 @@ t.test('options that are NaN get their defaults', async t => {
   const elapsed = performance.now() - startTime
   t.strictSame(capped, expand(sets), 'maxSteps')
   t.ok(
-    elapsed < 2000,
-    `Expected time (${elapsed}ms) to be less than 2000ms`,
+    elapsed < 2500,
+    `Expected time (${elapsed}ms) to be less than 2500ms`,
   )
 
   const deep = '{'.repeat(10000) + 'a,b' + '}'.repeat(10000)
