@@ -111,8 +111,9 @@ function pushAll(target: string[], items: string[]) {
 // level of nesting and every brace group, rather than a per-level limit, so the
 // bound holds for the call as a whole - not `maxDepth * maxSteps`.
 // `rewrote` records whether the `{a},b}` rewrite in `expand_` put an
-// `escRewrittenClose` sentinel into the string.
-type Budget = { remaining: number; rewrote: boolean }
+// `escRewrittenClose` sentinel into the string. `truncated` records whether
+// `max` or `maxLength` cut off a set of results.
+type Budget = { remaining: number; rewrote: boolean; truncated: boolean }
 
 // `balanced`, run on `masked` (see `maskUnmatchedOpens`), sliced from `str`
 // and charged for the characters it walks: up to the group's `}`, or the
@@ -419,7 +420,11 @@ export function expand(str: string, options: BraceExpansionOptions = {}) {
   }
 
   const escaped = escapeBraces(str)
-  const budget: Budget = { remaining: maxSteps, rewrote: false }
+  const budget: Budget = {
+    remaining: maxSteps,
+    rewrote: false,
+    truncated: false,
+  }
   const out = expand_(
     escaped,
     max,
@@ -487,9 +492,11 @@ function combine(
       vs = nonEmpty
     }
     for (let v = 0; v < vs.length; v++) {
-      if (out.length >= max) break outer
       const expansion = prefix + vs[v]
-      if (length + expansion.length > maxLength) break outer
+      if (out.length >= max || length + expansion.length > maxLength) {
+        budget.truncated = true
+        break outer
+      }
       out.push(expansion)
       length += expansion.length
     }
@@ -538,7 +545,11 @@ function expandSequence(
   const cost = pad ? width : 1
 
   let length = 0
-  for (let i = x; test(i, y) && N.length < max; i += incr) {
+  for (let i = x; test(i, y); i += incr) {
+    if (N.length >= max) {
+      budget.truncated = true
+      break
+    }
     // Each value is a step. `max` and `maxLength` bound one sequence, but a
     // chain of them still generated up to `max` values each, however few
     // combining could keep.
@@ -566,7 +577,10 @@ function expandSequence(
         }
       }
     }
-    if (length + c.length > maxLength) break
+    if (length + c.length > maxLength) {
+      budget.truncated = true
+      break
+    }
     N.push(c)
     length += c.length
   }
@@ -774,6 +788,9 @@ function expand_(
       firstGroup = false
     }
 
+    // Whether `max` or `maxLength` cuts off this group's values
+    const truncated = budget.truncated
+    budget.truncated = false
     let values: string[] | undefined
     if (isSequence) {
       values = expandSequence(
@@ -823,6 +840,7 @@ function expand_(
           if (budget.remaining < 0) {
             return literal()
           }
+          budget.truncated ||= truncated
           acc = next
           if (!m.post.length) break
           str = m.post
@@ -846,6 +864,9 @@ function expand_(
 
       values = []
       let valuesLength = 0
+      // Whether `max` or `maxLength` cut off the set's only part, above
+      const partTruncated = budget.truncated
+      budget.truncated = false
       outer: for (let j = 0; j < n.length; j++) {
         const expanded = expand_(
           n[j] as string,
@@ -868,16 +889,26 @@ function expand_(
             values.length >= max ||
             valuesLength + v.length > maxLength
           ) {
+            budget.truncated = true
             break outer
           }
           values.push(v)
           valuesLength += v.length
         }
+        // A member cut off by `max` or `maxLength` ends the set: keeping
+        // the members after it would drop a result that did not fit while
+        // keeping results that come after it.
+        if (budget.truncated) break
       }
+      budget.truncated ||= partTruncated
     }
+    // Every result built from `acc[1]` comes after every result built from
+    // `acc[0]`, so once the values are cut off only `acc[0]` can use them.
+    const valuesTruncated = budget.truncated
+    budget.truncated ||= truncated
 
     const next = combine(
-      acc,
+      valuesTruncated ? acc.slice(0, 1) : acc,
       pre,
       values,
       max,
