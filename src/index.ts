@@ -137,7 +137,15 @@ function expand_(str: string, max: number, isTop: boolean): string[] {
     const isOptions = m.body.indexOf(',') >= 0
     if (!isSequence && !isOptions) {
       // {a},b}
-      if (m.post.match(/,(?!,).*\}/)) {
+      // Also recurse when a sequence group follows or is nested inside
+      // this literal group, eg {a}{1..3} or {a{1..3}}: sequences have
+      // no comma, so the check above does not catch them.
+      if (
+        m.post.match(/,(?!,).*\}/) ||
+        /\{(?:-?\d+\.\.-?\d+(?:\.\.-?\d+)?|[a-zA-Z]\.\.[a-zA-Z](?:\.\.-?\d+)?)\}/.test(
+          m.body + m.post,
+        )
+      ) {
         str = m.pre + '{' + m.body + escClose + m.post
         return expand_(str, max, true)
       }

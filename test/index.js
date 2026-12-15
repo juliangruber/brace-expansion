@@ -183,3 +183,14 @@ t.test('single sequence max', async t => {
     `Expected time (${timeTaken}ms) to be less than 500ms`,
   )
 })
+
+t.test('sequence after or inside a literal group', async t => {
+  t.strictSame(expand('{a}{1..3}'), ['{a}1', '{a}2', '{a}3'])
+  t.strictSame(expand('{a}{b..d}'), ['{a}b', '{a}c', '{a}d'])
+  t.strictSame(expand('x{a}y{1..3}z'), ['x{a}y1z', 'x{a}y2z', 'x{a}y3z'])
+  t.strictSame(expand('{a}{b}{1..3}'), ['{a}{b}1', '{a}{b}2', '{a}{b}3'])
+  t.strictSame(expand('{a{1..3}}'), ['{a1}', '{a2}', '{a3}'])
+  t.strictSame(expand('{{1..3}}'), ['{1}', '{2}', '{3}'])
+  t.strictSame(expand('{a}b'), ['{a}b'])
+  t.strictSame(expand('{a},b}'), ['a}', 'b'])
+})
