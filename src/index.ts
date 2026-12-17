@@ -1,11 +1,11 @@
 import { range } from 'balanced-match'
 
-const escSlash = '\0SLASH' + Math.random().toFixed(16) + '\0'
-const escOpen = '\0OPEN' + Math.random().toFixed(16) + '\0'
-const escClose = '\0CLOSE' + Math.random().toFixed(16) + '\0'
-const escComma = '\0COMMA' + Math.random().toFixed(16) + '\0'
-const escPeriod = '\0PERIOD' + Math.random().toFixed(16) + '\0'
-const escRewrittenClose = '\0RCLOS' + Math.random().toFixed(16) + '\0'
+const escSlash = '\0SLASH' + Math.random().toFixed(16) + '\x01'
+const escOpen = '\0OPEN' + Math.random().toFixed(16) + '\x01'
+const escClose = '\0CLOSE' + Math.random().toFixed(16) + '\x01'
+const escComma = '\0COMMA' + Math.random().toFixed(16) + '\x01'
+const escPeriod = '\0PERIOD' + Math.random().toFixed(16) + '\x01'
+const escRewrittenClose = '\0RCLOS' + Math.random().toFixed(16) + '\x01'
 const escSlashPattern = new RegExp(escSlash, 'g')
 const escOpenPattern = new RegExp(escOpen, 'g')
 const escClosePattern = new RegExp(escClose, 'g')
