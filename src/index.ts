@@ -206,8 +206,8 @@ function commaSetFollows(str: string, budget: Budget) {
   return false
 }
 
-const numericSequencePattern = /^-?\d+\.\.-?\d+(?:\.\.-?\d+)?$/
-const alphaSequencePattern = /^[a-zA-Z]\.\.[a-zA-Z](?:\.\.-?\d+)?$/
+const numericSequencePattern = /^[-+]?\d+\.\.[-+]?\d+(?:\.\.[-+]?\d+)?$/
+const alphaSequencePattern = /^[a-zA-Z]\.\.[a-zA-Z](?:\.\.[-+]?\d+)?$/
 
 type BodyKind = 'none' | 'topLevelSeq' | 'nestedSeq'
 
