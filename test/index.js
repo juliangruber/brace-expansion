@@ -1018,7 +1018,40 @@ t.test('maxLength keeps a prefix of the results', async t => {
   }
   t.strictSame(expand('{a,b}{cccccc,d}', { maxLength: 8 }), ['acccccc'])
   t.strictSame(expand('{a,b}{{x,yyyyyy},d}', { maxLength: 4 }), ['ax'])
+  // A sequence cut off by `maxLength` or `max`
+  t.strictSame(
+    expand('{a,b}{1..1000000000..999999999}', { maxLength: 4 }),
+    ['a1'],
+  )
+  t.strictSame(expand('{a,b}{1..3}', { max: 2 }), ['a1', 'a2'])
+  // The set's only part, as in x{{a,b}}y, cut off by `maxLength`
+  t.strictSame(expand('{a,b}{{x,yyyyyy}}', { maxLength: 8 }), ['a{x}'])
+  t.strictSame(expand('{a,b}{{x,y,zzzzzz}}', { maxLength: 10 }), [
+    'a{x}',
+    'a{y}',
+  ])
+  // A group that is not a set, with a sequence nested in it
+  t.strictSame(
+    expand('{,b}{{1..1000000000..999999999}}', { maxLength: 8 }),
+    ['{1}'],
+  )
+  t.strictSame(
+    expand('{1..3}{{1..1000000000..999999999}}', { maxLength: 8 }),
+    ['1{1}'],
+  )
 })
+
+// An empty value is dropped when `acc[0] + pre` is empty, so it does not count
+// against `max` even when a later prefix such as `b` keeps it.
+t.test(
+  'max is not spent on empties dropped for the first prefix',
+  async t => {
+    t.strictSame(expand('{,b}{,x,y}', { max: 2 }), ['x', 'y'])
+    t.strictSame(expand('{,b}{x,,y}', { max: 2 }), ['x', 'y'])
+    t.strictSame(expand('{,b}{,,x}', { max: 2 }), ['x', 'b'])
+    t.strictSame(expand('{,b}{,x,y}', { max: 4 }), ['x', 'y', 'b', 'bx'])
+  },
+)
 
 // Bounding the intermediate `values` array must not change what `max` counts:
 // alternatives that expand to nothing are dropped by `combine`, so they cost a

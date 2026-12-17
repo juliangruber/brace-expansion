@@ -738,6 +738,9 @@ function expand_(
       // sequence, so deep nests with no valid sequence aren't rescanned at
       // every level.
       if (bodyInfo === 'nestedSeq') {
+        // Whether `max` or `maxLength` cuts off the body's results
+        const truncated = budget.truncated
+        budget.truncated = false
         const inner = expand_(
           m.body,
           max,
@@ -754,8 +757,12 @@ function expand_(
         }
         pending = ''
         firstGroup = false
+        // As for a set below: once the body's results are cut off, only
+        // `acc[0]` can use them.
+        const innerTruncated = budget.truncated
+        budget.truncated ||= truncated
         const next = combine(
-          acc,
+          innerTruncated ? acc.slice(0, 1) : acc,
           pre,
           inner.map(embrace),
           max,
@@ -861,8 +868,15 @@ function expand_(
           dropsEmpties = false
         }
       }
+      // When only `acc[0] + pre` is empty, the empty values are kept for the
+      // later prefixes, but `combine` drops them for `acc[0]`. If the values
+      // are cut off, only `acc[0]` uses them, so the empties must not count
+      // against `max` either: `{,b}{,x,y}` with `max: 2` is `['x', 'y']`.
+      const firstDropsEmpties =
+        dropEmpties && !m.post.length && !pre && !acc[0]
 
       values = []
+      let counted = 0
       let valuesLength = 0
       // Whether `max` or `maxLength` cut off the set's only part, above
       const partTruncated = budget.truncated
@@ -885,14 +899,16 @@ function expand_(
         for (let k = 0; k < expanded.length; k++) {
           const v = expanded[k] as string
           if (dropsEmpties && !v) continue
+          const counts = !!v || !firstDropsEmpties
           if (
-            values.length >= max ||
+            (counts && counted >= max) ||
             valuesLength + v.length > maxLength
           ) {
             budget.truncated = true
             break outer
           }
           values.push(v)
+          if (counts) counted++
           valuesLength += v.length
         }
         // A member cut off by `max` or `maxLength` ends the set: keeping

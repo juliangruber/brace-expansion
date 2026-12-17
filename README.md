@@ -67,6 +67,9 @@ const expansions = expand('{1..100}'.repeat(5), {
 // expansions.length will be 100, not 100^5
 ```
 
+When `max` cuts the expansion short, the result is the first `max`
+expansions of the full result, in the same order.
+
 The `options` object can also provide a `maxLength` value to cap the
 total number of characters across all expansions. This is limited to
 `4_000_000` by default, to prevent memory exhaustion from inputs whose
@@ -77,6 +80,11 @@ const expansions = expand('{a,b}'.repeat(1500), {
   maxLength: 10_000,
 })
 ```
+
+When `maxLength` cuts the expansion short, the result is a prefix of
+the full result, in the same order. It can hold fewer characters than
+`maxLength` allows, because the limit also applies to the partial
+results built along the way.
 
 Three more options bound the work a call does rather than its output.
 Past each of them, the part of `str` that is left comes back literally
