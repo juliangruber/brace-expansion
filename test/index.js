@@ -939,6 +939,20 @@ t.test('maxLength option bounds output size', async t => {
   )
 })
 
+// Escaped characters are held as long internal sentinels until the results are
+// unescaped, and `maxLength` counted those, so escaped input was truncated far
+// below the limit: the default options kept 30,854 of these 100,000 results.
+t.test('maxLength counts escaped characters once', async t => {
+  t.strictSame(expand('{a,b}\\,\\,', { maxLength: 6 }), ['a,,', 'b,,'])
+  t.strictSame(expand('{a\\,,b\\}}', { maxLength: 4 }), ['a,', 'b}'])
+  // The `{a},b}` rewrite holds its `}` as a sentinel too.
+  t.strictSame(expand('{a},b}', { maxLength: 3 }), ['a}', 'b'])
+
+  const expanded = expand('{1..100000}' + '\\,'.repeat(5))
+  t.equal(expanded.length, 100_000)
+  t.equal(expanded[99_999], '100000,,,,,')
+})
+
 // Bypass of CVE-2026-14257's mitigation: each comma-separated alternative
 // (`{alt,alt,...}`) is expanded independently, and `maxLength` only bounded
 // each alternative's own output, not the running total accumulated across

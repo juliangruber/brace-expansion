@@ -111,8 +111,20 @@ function pushAll(target: string[], items: string[]) {
 // level of nesting and every brace group, rather than a per-level limit, so the
 // bound holds for the call as a whole - not `maxDepth * maxSteps`.
 // `rewrote` records whether the `{a},b}` rewrite in `expand_` put an
-// `escRewrittenClose` sentinel into the string.
-type Budget = { remaining: number; rewrote: boolean }
+// `escRewrittenClose` sentinel into the string, and `escaped` whether escaping
+// put any other sentinel there.
+type Budget = { remaining: number; rewrote: boolean; escaped: boolean }
+
+// The length `str` will have once unescaped, which is what `maxLength` bounds.
+// Each sentinel stands for one character but is about 25 long, so counting it
+// as is truncated escaped input far below the limit. A string can only hold a
+// sentinel if escaping or the rewrite put one in; otherwise its length is
+// taken as is, since searching it would flatten every concatenated result.
+function unescapedLength(str: string, budget: Budget) {
+  return budget.escaped || budget.rewrote ?
+      unescapeBraces(str).length
+    : str.length
+}
 
 // `balanced`, run on `masked` (see `maskUnmatchedOpens`), sliced from `str`
 // and charged for the characters it walks: up to the group's `}`, or the
@@ -419,7 +431,11 @@ export function expand(str: string, options: BraceExpansionOptions = {}) {
   }
 
   const escaped = escapeBraces(str)
-  const budget: Budget = { remaining: maxSteps, rewrote: false }
+  const budget: Budget = {
+    remaining: maxSteps,
+    rewrote: false,
+    escaped: escaped !== str,
+  }
   const out = expand_(
     escaped,
     max,
@@ -462,14 +478,21 @@ function gte(i: number, y: number) {
 // accumulator - and therefore memory - flat regardless of how many brace groups
 // are combined (CVE-2026-14257). Each result built is a step, since `max` and
 // `maxLength` bound one combination, not how many brace groups are combined.
+// Once a string can hold a sentinel, its length is no longer its output length,
+// and measuring `acc` again for every brace group would be quadratic. So from
+// then on the output length of each result is pushed onto `lengths`, and is
+// read back from `accLengths` when `acc` is combined in turn. A string in `acc`
+// that has none there was built before any sentinel could be in it.
 function combine(
   acc: string[],
+  accLengths: number[],
   pre: string,
   values: string[],
   max: number,
   maxLength: number,
   dropEmpties: boolean,
   budget: Budget,
+  lengths: number[] = [],
 ): string[] {
   const out: string[] = []
   let length = 0
@@ -479,19 +502,37 @@ function combine(
   // without being visited. Visiting them one at a time let a set of empties
   // cost `acc.length * values.length` while keeping nothing.
   let nonEmpty: string[] | undefined
+  const measure = budget.escaped || budget.rewrote
+  const preLength = unescapedLength(pre, budget)
+  // The output length of each value, measured the first time it is used rather
+  // than once for every prefix it is combined with.
+  const valueLengths: number[] = []
+  const nonEmptyLengths: number[] = []
   outer: for (let a = 0; a < acc.length; a++) {
     const prefix = (acc[a] as string) + pre
+    const prefixLength =
+      measure ?
+        (accLengths[a] ?? (acc[a] as string).length) + preLength
+      : prefix.length
     let vs = values
+    let vLengths = valueLengths
     if (dropEmpties && !prefix) {
       if (!nonEmpty) nonEmpty = values.filter(v => v)
       vs = nonEmpty
+      vLengths = nonEmptyLengths
     }
     for (let v = 0; v < vs.length; v++) {
       if (out.length >= max) break outer
-      const expansion = prefix + vs[v]
-      if (length + expansion.length > maxLength) break outer
-      out.push(expansion)
-      length += expansion.length
+      const value = vs[v] as string
+      const valueLength =
+        measure ?
+          (vLengths[v] ??= unescapeBraces(value).length)
+        : value.length
+      const expansionLength = prefixLength + valueLength
+      if (length + expansionLength > maxLength) break outer
+      out.push(prefix + value)
+      if (measure) lengths.push(expansionLength)
+      length += expansionLength
     }
   }
   budget.remaining -= out.length
@@ -600,6 +641,7 @@ function expand_(
   // longer overflow the stack, and leaves a single accumulator whose size
   // `maxLength` bounds directly (CVE-2026-14257).
   let acc: string[] = ['']
+  let accLengths: number[] = []
 
   // Bash drops empty results, but only when the *first* top-level group is a
   // comma set - a sequence like `{a..\}` may legitimately yield ''. The drop
@@ -625,7 +667,16 @@ function expand_(
     // the string is literal.
     if (!m) {
       const tail = pending + str
-      return combine(acc, tail, [''], max, maxLength, dropEmpties, budget)
+      return combine(
+        acc,
+        accLengths,
+        tail,
+        [''],
+        max,
+        maxLength,
+        dropEmpties,
+        budget,
+      )
     }
     if (m.unmatched) {
       masked = maskUnmatchedOpens(masked, budget)
@@ -642,6 +693,7 @@ function expand_(
     const literal = () =>
       combine(
         acc,
+        accLengths,
         pre + '{' + m.body + '}' + m.post,
         [''],
         max,
@@ -653,15 +705,19 @@ function expand_(
     // Test `m.pre`, not `pre`: `pre` carries every literal group so far.
     if (/\$$/.test(m.pre)) {
       pending = ''
+      const lengths: number[] = []
       acc = combine(
         acc,
+        accLengths,
         pre + '{' + m.body + '}',
         [''],
         max,
         maxLength,
         dropEmpties && !m.post.length,
         budget,
+        lengths,
       )
+      accLengths = lengths
       firstGroup = false
       if (!m.post.length) break
       str = m.post
@@ -740,20 +796,24 @@ function expand_(
         }
         pending = ''
         firstGroup = false
+        const lengths: number[] = []
         const next = combine(
           acc,
+          accLengths,
           pre,
           inner.map(embrace),
           max,
           maxLength,
           dropEmpties && !m.post.length,
           budget,
+          lengths,
         )
         // The step budget ran out combining the body's results in.
         if (budget.remaining < 0) {
           return literal()
         }
         acc = next
+        accLengths = lengths
         if (!m.post.length) break
         str = m.post
         masked = masked.slice(m.end + 1)
@@ -811,19 +871,23 @@ function expand_(
         //XXX is this necessary? Can't seem to hit it in tests.
         /* c8 ignore start */
         if (n.length === 1) {
+          const lengths: number[] = []
           const next = combine(
             acc,
+            accLengths,
             pre + n[0],
             [''],
             max,
             maxLength,
             dropEmpties && !m.post.length,
             budget,
+            lengths,
           )
           if (budget.remaining < 0) {
             return literal()
           }
           acc = next
+          accLengths = lengths
           if (!m.post.length) break
           str = m.post
           masked = masked.slice(m.end + 1)
@@ -864,32 +928,34 @@ function expand_(
         for (let k = 0; k < expanded.length; k++) {
           const v = expanded[k] as string
           if (dropsEmpties && !v) continue
-          if (
-            values.length >= max ||
-            valuesLength + v.length > maxLength
-          ) {
+          const vLength = unescapedLength(v, budget)
+          if (values.length >= max || valuesLength + vLength > maxLength) {
             break outer
           }
           values.push(v)
-          valuesLength += v.length
+          valuesLength += vLength
         }
       }
     }
 
+    const lengths: number[] = []
     const next = combine(
       acc,
+      accLengths,
       pre,
       values,
       max,
       maxLength,
       dropEmpties && !m.post.length,
       budget,
+      lengths,
     )
     // The step budget ran out combining the set's values in.
     if (budget.remaining < 0) {
       return literal()
     }
     acc = next
+    accLengths = lengths
     if (!m.post.length) break
     str = m.post
     masked = masked.slice(m.end + 1)
