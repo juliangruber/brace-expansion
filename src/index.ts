@@ -1,10 +1,5 @@
 import { range } from 'balanced-match'
 
-// Each sentinel starts with `\0` and ends with `\x01`. If both ends were the
-// same character, input holding a sentinel without its last character could
-// borrow the first character of the real sentinel after it, so unescaping
-// would replace the wrong span and leak that sentinel's text into the output.
-// With distinct ends, a match can't cross into a real sentinel.
 const escSlash = '\0SLASH' + Math.random().toFixed(16) + '\x01'
 const escOpen = '\0OPEN' + Math.random().toFixed(16) + '\x01'
 const escClose = '\0CLOSE' + Math.random().toFixed(16) + '\x01'
