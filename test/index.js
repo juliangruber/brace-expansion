@@ -1005,6 +1005,21 @@ t.test('padded sequences respect maxLength while generating', async t => {
   )
 })
 
+// A set member cut off by `maxLength` used to vanish while the members after
+// it were still kept, so a smaller bound could return more results than a
+// larger one. Truncated output is the first results that fit.
+t.test('maxLength keeps a prefix of the results', async t => {
+  for (const maxLength of [4, 6]) {
+    t.strictSame(
+      expand('{a,b}{cccccc,d}', { maxLength }),
+      [],
+      `${maxLength}`,
+    )
+  }
+  t.strictSame(expand('{a,b}{cccccc,d}', { maxLength: 8 }), ['acccccc'])
+  t.strictSame(expand('{a,b}{{x,yyyyyy},d}', { maxLength: 4 }), ['ax'])
+})
+
 // Bounding the intermediate `values` array must not change what `max` counts:
 // alternatives that expand to nothing are dropped by `combine`, so they cost a
 // slot in `values` but never a result.
