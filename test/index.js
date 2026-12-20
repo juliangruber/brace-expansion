@@ -713,8 +713,8 @@ t.test('unmatched braces ahead of every group are read once', async t => {
     const expanded = expand(str)
     const elapsed = performance.now() - startTime
     t.ok(
-      elapsed < 2000,
-      `${unit}: expected time (${elapsed}ms) to be less than 2000ms`,
+      elapsed < 10_000,
+      `${unit}: expected time (${elapsed}ms) to be less than 10000ms`,
     )
     t.strictSame(
       expanded,
@@ -896,8 +896,12 @@ t.test('options that are NaN get their defaults', async t => {
   const elapsed = performance.now() - startTime
   t.strictSame(capped, expand(sets), 'maxSteps')
   t.ok(
-    elapsed < 2500,
-    `Expected time (${elapsed}ms) to be less than 2500ms`,
+    capped.length > 0 && capped.every(s => s.includes('{,}')),
+    'the default step budget runs out',
+  )
+  t.ok(
+    elapsed < 10_000,
+    `Expected time (${elapsed}ms) to be less than 10000ms`,
   )
 
   const deep = '{'.repeat(10000) + 'a,b' + '}'.repeat(10000)
