@@ -705,7 +705,10 @@ t.test('the {a},b} check does not run in quadratic time', async t => {
 // the input: 256KB of `'{a,{b,c}'.repeat(n)` took 25 seconds, and once the
 // step budget charged for it, 64KB ran out partway through and came back half
 // literal. The unmatched `{` are masked once they are found, so these now
-// expand in full, well inside the budget.
+// expand in full, well inside the budget. That the budget does not run out is
+// what shows the scan is linear; the time bound only catches the scan going
+// back to being uncharged, so it leaves room for slow CI runners, where these
+// take up to 2.3 seconds under coverage.
 t.test('unmatched braces ahead of every group are read once', async t => {
   for (const unit of ['{a,{b,c}', '{{a,b}', '{{1..2}']) {
     const str = unit.repeat(Math.ceil(262_144 / unit.length))
@@ -713,8 +716,8 @@ t.test('unmatched braces ahead of every group are read once', async t => {
     const expanded = expand(str)
     const elapsed = performance.now() - startTime
     t.ok(
-      elapsed < 2000,
-      `${unit}: expected time (${elapsed}ms) to be less than 2000ms`,
+      elapsed < 10_000,
+      `${unit}: expected time (${elapsed}ms) to be less than 10000ms`,
     )
     t.strictSame(
       expanded,
@@ -890,14 +893,22 @@ t.test('maxSteps option bounds the work done', async t => {
 // for 16 seconds, and with `maxDepth: NaN` too, deep nesting overflowed the
 // stack again (CVE-2026-102278).
 t.test('options that are NaN get their defaults', async t => {
+  // The default budget runs out partway through these, so every result keeps
+  // some of the sets literal: matching it shows the bound was applied. The
+  // time bound leaves room for slow CI runners, where this takes up to 2.7
+  // seconds under coverage.
   const sets = '{,}'.repeat(5000)
   const startTime = performance.now()
   const capped = expand(sets, { maxSteps: NaN })
   const elapsed = performance.now() - startTime
   t.strictSame(capped, expand(sets), 'maxSteps')
   t.ok(
-    elapsed < 2500,
-    `Expected time (${elapsed}ms) to be less than 2500ms`,
+    capped.length > 0 && capped.every(s => s.includes('{,}')),
+    'the default step budget runs out',
+  )
+  t.ok(
+    elapsed < 10_000,
+    `Expected time (${elapsed}ms) to be less than 10000ms`,
   )
 
   const deep = '{'.repeat(10000) + 'a,b' + '}'.repeat(10000)
